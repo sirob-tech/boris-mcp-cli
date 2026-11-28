@@ -21,6 +21,7 @@ type keyedBackend interface {
 type keyedStore struct{ b keyedBackend }
 
 func tokenItem(key string) string             { return "sso-token:" + key }
+func oauthItem(key string) string             { return "oauth-token:" + key }
 func roleItemPrefix(sessionKey string) string { return "role-creds:" + sessionKey + ":" }
 func roleItem(sessionKey, credKey string) string {
 	return roleItemPrefix(sessionKey) + credKey
@@ -96,6 +97,28 @@ func (s keyedStore) DeleteSessionRoleCreds(sessionKey string) error {
 		return err
 	}
 	return s.deleteMatching(func(item string) bool { return strings.HasPrefix(item, roleItemPrefix(sessionKey)) })
+}
+
+func (s keyedStore) ReadOAuthToken(key string) (oauthTokenRecord, error) {
+	var rec oauthTokenRecord
+	if err := validStoreKey(key); err != nil {
+		return rec, err
+	}
+	return rec, s.getJSON(oauthItem(key), &rec)
+}
+
+func (s keyedStore) WriteOAuthToken(key string, rec oauthTokenRecord) error {
+	if err := validStoreKey(key); err != nil {
+		return err
+	}
+	return s.setJSON(oauthItem(key), "bmcp OAuth token", rec)
+}
+
+func (s keyedStore) DeleteOAuthToken(key string) error {
+	if err := validStoreKey(key); err != nil {
+		return err
+	}
+	return s.b.del(oauthItem(key))
 }
 
 func (s keyedStore) ClearAll([]string) error {

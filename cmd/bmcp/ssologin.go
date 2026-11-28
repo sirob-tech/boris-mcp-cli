@@ -360,39 +360,48 @@ type ssoCallbackResult struct {
 	err  error
 }
 
-// ssoCallbackServer receives the browser's redirect on a random loopback port.
+// ssoCallbackServer receives the browser's redirect on a loopback port: a
+// random one for SSO, the fixed one the OAuth client metadata registers.
 // Only the first callback carrying the right state counts.
 type ssoCallbackServer struct {
 	ln       net.Listener
 	srv      *http.Server
+	path     string
+	what     string
 	state    string
 	results  chan ssoCallbackResult
 	shutOnce sync.Once
 }
 
 func newSSOCallbackServer(ctx context.Context) (*ssoCallbackServer, error) {
+	return newLoopbackCallbackServer(ctx, "127.0.0.1:0", ssoCallbackPath, "AWS SSO login")
+}
+
+// newLoopbackCallbackServer listens before it returns, so the browser is never
+// sent to a port nothing holds yet. what names the login on the result page.
+func newLoopbackCallbackServer(ctx context.Context, addr, path, what string) (*ssoCallbackServer, error) {
 	// 127.0.0.1, never a wildcard: the callback carries the authorization code.
-	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("listen for the SSO login callback: %w", err)
+		return nil, fmt.Errorf("listen for the %s callback: %w", what, err)
 	}
 	state, err := randomURLSafe(32)
 	if err != nil {
 		ln.Close()
 		return nil, err
 	}
-	s := &ssoCallbackServer{ln: ln, state: state, results: make(chan ssoCallbackResult, 1)}
+	s := &ssoCallbackServer{ln: ln, path: path, what: what, state: state, results: make(chan ssoCallbackResult, 1)}
 	s.srv = &http.Server{Handler: http.HandlerFunc(s.handle), ReadHeaderTimeout: 10 * time.Second}
 	go s.srv.Serve(ln)
 	return s, nil
 }
 
 func (s *ssoCallbackServer) redirectURI() string {
-	return (&url.URL{Scheme: "http", Host: s.ln.Addr().String(), Path: ssoCallbackPath}).String()
+	return (&url.URL{Scheme: "http", Host: s.ln.Addr().String(), Path: s.path}).String()
 }
 
 func (s *ssoCallbackServer) handle(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet || r.URL.Path != ssoCallbackPath {
+	if r.Method != http.MethodGet || r.URL.Path != s.path {
 		http.NotFound(w, r)
 		return
 	}
@@ -423,10 +432,10 @@ func (s *ssoCallbackServer) handle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if res.err != nil {
 		w.WriteHeader(http.StatusBadRequest)
-		fmt.Fprintln(w, "The AWS SSO login was not approved. See the terminal running bmcp for details. You can close this tab.")
+		fmt.Fprintf(w, "The %s was not approved. See the terminal running bmcp for details. You can close this tab.\n", s.what)
 		return
 	}
-	fmt.Fprintln(w, "The AWS SSO login was approved. bmcp is finishing the login; you can close this tab.")
+	fmt.Fprintf(w, "The %s was approved. bmcp is finishing the login; you can close this tab.\n", s.what)
 }
 
 // oauthErrorCode keeps an OAuth error code readable and nothing else, since

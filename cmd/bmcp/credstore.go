@@ -35,10 +35,38 @@ type credStore interface {
 	// DeleteSessionRoleCreds removes every role credential minted from one SSO
 	// session, which is what `bmcp clear` needs and what a new login invalidates.
 	DeleteSessionRoleCreds(sessionKey string) error
-	// ClearAll removes every item bmcp owns in this backend. sessionKeys only
-	// matters to aws-cli-cache, whose token files are shared with the AWS CLI
-	// and so cannot be told apart from the CLI's own: only those keys are deleted.
+	// ClearAll removes every item bmcp owns in this backend, OAuth tokens
+	// included. sessionKeys only matters to aws-cli-cache, whose token files are
+	// shared with the AWS CLI and so cannot be told apart from the CLI's own:
+	// only those keys are deleted.
 	ClearAll(sessionKeys []string) error
+	// The OAuth sign-in's tokens, one record per oauthStoreKey. Kept apart from
+	// SSO tokens: they are bmcp's alone, so no backend shares them with the CLI.
+	ReadOAuthToken(key string) (oauthTokenRecord, error)
+	WriteOAuthToken(key string, rec oauthTokenRecord) error
+	DeleteOAuthToken(key string) error
+}
+
+// oauthTokenRecord is what an OAuth sign-in leaves behind. TokenEndpoint is
+// kept so a refresh needs no discovery round trip.
+type oauthTokenRecord struct {
+	Issuer        string    `json:"issuer"`
+	ClientID      string    `json:"clientId"`
+	Resource      string    `json:"resource,omitempty"`
+	TokenEndpoint string    `json:"tokenEndpoint"`
+	AccessToken   string    `json:"accessToken"`
+	TokenType     string    `json:"tokenType,omitempty"`
+	ExpiresAt     time.Time `json:"expiresAt"`
+	RefreshToken  string    `json:"refreshToken,omitempty"`
+	Scope         string    `json:"scope,omitempty"`
+}
+
+// oauthStoreKey names one sign-in: the authorization server, the client and
+// the protected resource. A distinct prefix and hash keep it from colliding
+// with an SSO session key, which also names a lock file.
+func oauthStoreKey(issuer, clientID, resource string) string {
+	sum := sha256.Sum256([]byte("bmcp-oauth-v1\n" + issuer + "\n" + clientID + "\n" + resource))
+	return hex.EncodeToString(sum[:])
 }
 
 // storeOptions is fixed per invocation. AllowUI follows the prompt policy:

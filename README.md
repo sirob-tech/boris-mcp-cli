@@ -233,6 +233,45 @@ bmcp init --url <url> --profile <aws-profile>
 used. `init` saves config, syncs the remote tool catalog, and in interactive
 sessions offers to install agent instructions for detected harnesses.
 
+### OAuth or AWS SigV4
+
+A BORIS gateway takes either AWS SigV4 or an OAuth bearer token. `init` sends
+one unsigned request to the URL and saves what the refusal shows as `auth` in
+`config.toml`:
+
+- `401` with `WWW-Authenticate: Bearer … resource_metadata="…"`: `auth = "oauth"`.
+- `401` with `x-amzn-errortype: MissingAuthenticationTokenException`:
+  `auth = "sigv4"`.
+- Anything else: nothing is saved, `init` warns, and calls use SigV4. Pass
+  `--auth oauth` or `--auth sigv4` to `init` to choose.
+
+`--auth` on any command overrides `auth` for that call. A config without `auth`
+uses SigV4, as every config written before this key existed does. To use both
+kinds of gateway, keep two configs (`BMCP_HOME`).
+
+With `auth = "oauth"`, `bmcp login` signs in through the authorization server
+the gateway names (RFC 9728 and RFC 8414 discovery), with the authorization
+code flow and S256 PKCE. No client registration is needed: the client id is
+the URL of bmcp's client metadata document,
+`https://bmcp.mcp.getboris.dev/client-metadata.json`, and the browser returns
+to `http://127.0.0.1:8789/callback`. bmcp binds that port before it opens the
+browser, fails with a message naming the port if something else holds it, and
+stops listening after five minutes. If your authorization server allowlists
+client metadata URLs, or a firewall restricts loopback ports, allow those two.
+
+The tokens go in the same credential store as SSO tokens (see
+[SSO login and credential stores](#sso-login-and-credential-stores)), keyed by
+issuer, client id and gateway (on `aws-cli-cache`, as plaintext files under
+`~/.cache/bmcp/oauth/`), and the access token is refreshed with the
+refresh token as it nears expiry. Tool calls never open a browser: when there
+is no sign-in, or the refresh token has expired or been revoked, the call fails
+with `auth_failure` and a message naming the `bmcp login` command to run.
+`bmcp login` is idempotent, as for SSO. `bmcp clear` removes the sign-in for
+the configured URL, `bmcp clear --all` every one. `bmcp doctor` reports the
+mode in a `gateway auth` row, and in OAuth mode an `oauth token` row in place
+of the AWS `credentials` rows. The discovered endpoints are cached, without
+tokens, in `$BMCP_HOME/oauth.json`.
+
 ### Which AWS credentials are used
 
 The BORIS MCP server requires AWS credentials for any account in the AWS
@@ -300,6 +339,20 @@ when `bmcp` never produced a signed request, in which case no `remote` row is
 emitted at all, or when the BORIS gateway refused the request it did sign; a
 connection that never arrives fails `remote` alone.
 
+### STS proof
+
+In SigV4 mode, when the URL is an AgentCore gateway host
+(`<gateway-id>.gateway.bedrock-agentcore.<region>.amazonaws.com`), each request
+also carries an `x-boris-sts-proof` header, so the gateway can record which IAM
+Identity Center session made the call. Its value is `v1.` followed by the
+unpadded base64url encoding of a presigned `sts:GetCallerIdentity` URL for
+`https://sts.<region>.amazonaws.com/`, valid for 60 seconds. It is signed with
+the same credentials as the request it rides on, and its signed headers include
+`x-boris-gateway-id`, the gateway id, which is not sent: the gateway supplies it
+when it replays the URL, so a proof only verifies at the gateway it was made
+for. A value over 6144 bytes fails the call locally. Other hosts, such as a
+custom domain in front of the gateway, get no proof.
+
 Harness detection checks for a known executable on `PATH` or an existing config
 directory such as `~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.cursor`,
 or `~/.kiro`. Kiro is detected from either `kiro-cli` or `kiro` on `PATH`. Each detected harness is
@@ -308,6 +361,8 @@ prompts.
 
 Additional configuration flags:
 
+- `--auth <oauth|sigv4>`: how to authenticate to the gateway; see
+  [OAuth or AWS SigV4](#oauth-or-aws-sigv4).
 - `--backend <name>`: where SSO tokens and role credentials are stored; see
   [SSO login and credential stores](#sso-login-and-credential-stores).
 - `--region <region>`: override the SigV4 region.

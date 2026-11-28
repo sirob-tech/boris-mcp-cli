@@ -33,6 +33,23 @@ type configFile struct {
 	// UserInstructions is raw for the same reason: "false" keeps this home's
 	// catalog out of the user-scope instruction files other homes rely on.
 	UserInstructions string
+
+	// Auth is "oauth" or "sigv4", written by `bmcp init` from what the gateway
+	// answered. Absent means SigV4, which is what every config predating it used.
+	Auth string
+}
+
+const (
+	authSigV4 = "sigv4"
+	authOAuth = "oauth"
+)
+
+func parseAuthMode(v string) (string, error) {
+	switch v {
+	case authSigV4, authOAuth:
+		return v, nil
+	}
+	return "", fmt.Errorf("invalid auth mode %q\nSupported values: oauth, sigv4", v)
 }
 
 // profileSource is where effectiveConfig.Profile came from. It matters to
@@ -100,7 +117,15 @@ type effectiveConfig struct {
 	// SSODeviceCodeEnv and SSOFlowFile feed effectiveConfig.ssoFlow.
 	SSODeviceCodeEnv string
 	SSOFlowFile      string
+	// Auth is the resolved mode, --auth over `auth` in config.toml over SigV4,
+	// and AuthSource says which answered, for doctor and for remedies.
+	Auth       string
+	AuthSource string
+	// URLFromFlag means --url chose the gateway, so a remedy has to name it too.
+	URLFromFlag bool
 }
+
+func (c effectiveConfig) oauth() bool { return c.Auth == authOAuth }
 
 func defaultEffective(flags globalFlags) effectiveConfig {
 	home := os.Getenv("BMCP_HOME")
@@ -119,6 +144,9 @@ func defaultEffective(flags globalFlags) effectiveConfig {
 		SyncTTL: defaultTTL, ConnectTimeout: defaultConnect, SyncTimeout: defaultSync, CallTimeout: defaultCall,
 		NonInteractive: flags.nonInteractive || truthy(os.Getenv("BMCP_NON_INTERACTIVE")),
 		AutoUpdate:     true,
+		Auth:           firstNonEmpty(flags.auth, authSigV4),
+		AuthSource:     authSourceFor(flags.auth, ""),
+		URLFromFlag:    flags.url != "",
 		PinnedVersion:  strings.TrimSpace(os.Getenv("BMCP_VERSION")),
 
 		UserInstructions: true,
@@ -189,6 +217,13 @@ func (a *app) loadEffective(flags globalFlags, require bool) (effectiveConfig, b
 	cfg.BackendRaw, cfg.BackendSource = chooseBackendSetting(flags.backend, os.Getenv("BMCP_BACKEND"), fileCfg.Backend)
 	cfg.SSODeviceCodeEnv = os.Getenv("BMCP_SSO_DEVICE_CODE")
 	cfg.SSOFlowFile = fileCfg.SSOFlow
+	if flags.auth == "" && fileCfg.Auth != "" {
+		mode, err := parseAuthMode(fileCfg.Auth)
+		if err != nil {
+			return cfg, exists, fmt.Errorf("auth in config.toml: %w", err)
+		}
+		cfg.Auth, cfg.AuthSource = mode, authSourceFor("", mode)
+	}
 	cfg.SyncTTL = durationFromEnv("BMCP_SYNC_TTL", fileCfg.SyncTTL)
 	cfg.ConnectTimeout = durationFromEnv("BMCP_CONNECT_TIMEOUT", fileCfg.ConnectTimeout)
 	cfg.SyncTimeout = durationFromEnv("BMCP_SYNC_TIMEOUT", fileCfg.SyncTimeout)
@@ -268,6 +303,8 @@ func readConfig(path string) (configFile, error) {
 			cfg.SSOFlow = val
 		case "user_instructions":
 			cfg.UserInstructions = val
+		case "auth":
+			cfg.Auth = val
 		case "sync_ttl":
 			if d, err := time.ParseDuration(val); err == nil {
 				cfg.SyncTTL = d
@@ -302,6 +339,7 @@ func writeConfig(path string, cfg configFile) error {
 		}
 	}
 	writeKV("url", cfg.URL)
+	writeKV("auth", cfg.Auth)
 	writeKV("aws_profile", cfg.AWSProfile)
 	writeKV("region", cfg.Region)
 	writeKV("service", cfg.Service)
@@ -316,6 +354,17 @@ func writeConfig(path string, cfg configFile) error {
 	fmt.Fprintf(&b, "sync_timeout = %q\n", cfg.SyncTimeout.String())
 	fmt.Fprintf(&b, "call_timeout = %q\n", cfg.CallTimeout.String())
 	return writeFileAtomic(path, []byte(b.String()), 0o600)
+}
+
+// authSourceFor labels where the auth mode came from.
+func authSourceFor(flagValue, fileValue string) string {
+	switch {
+	case flagValue != "":
+		return "--auth"
+	case fileValue != "":
+		return "auth in config.toml"
+	}
+	return "default"
 }
 
 func applyDefaults(cfg *configFile) {
