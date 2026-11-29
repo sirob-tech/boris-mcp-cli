@@ -45,7 +45,8 @@ var (
 func oauthRedirectURI() string { return "http://" + oauthCallbackAddr + oauthCallbackPath }
 
 // oauthDiscovery is what the gateway and its authorization server published:
-// RFC 9728 protected-resource metadata, then RFC 8414 server metadata.
+// RFC 9728 protected-resource metadata, then RFC 8414 server metadata. URL is
+// the configured gateway URL it was discovered from.
 type oauthDiscovery struct {
 	URL                   string   `json:"url"`
 	Resource              string   `json:"resource,omitempty"`
@@ -55,7 +56,43 @@ type oauthDiscovery struct {
 	Scopes                []string `json:"scopes,omitempty"`
 }
 
-func (d oauthDiscovery) storeKey() string { return oauthStoreKey(d.Issuer, oauthClientID, d.Resource) }
+// storeKey includes the configured URL, so a token is only sent to the URL it
+// was obtained for, even where two URLs share an issuer and resource.
+func (d oauthDiscovery) storeKey() string {
+	return oauthStoreKey(d.Issuer, oauthClientID, d.Resource, d.URL)
+}
+
+// checkResource is RFC 9728 section 3.3: the protected resource metadata must
+// name a resource on the configured URL's origin. Otherwise any URL could
+// point at a real gateway's metadata and be handed that gateway's token.
+func checkResource(gatewayURL, resource string) error {
+	if resource == "" {
+		return fmt.Errorf("the protected resource metadata for %s names no resource", sanitizeURL(gatewayURL))
+	}
+	if o := urlOrigin(resource); o == "" || o != urlOrigin(gatewayURL) {
+		return fmt.Errorf("the protected resource metadata names resource %s, which is not on the origin of the configured URL %s; bmcp refuses it so a token never reaches another gateway", sanitizeURL(resource), sanitizeURL(gatewayURL))
+	}
+	return nil
+}
+
+// urlOrigin is scheme://host:port, lowercased and with the default port
+// spelled out; "" when raw is not an absolute URL.
+func urlOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	scheme, port := strings.ToLower(u.Scheme), u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+}
 
 // gatewayProbe is what an unsigned request to the gateway got back.
 type gatewayProbe struct {
@@ -191,6 +228,9 @@ func (a *app) discoverOAuth(ctx context.Context, gatewayURL string) (oauthDiscov
 	if err := a.getJSON(ctx, metadataURL, &prm); err != nil {
 		return oauthDiscovery{}, fmt.Errorf("protected resource metadata: %w", err)
 	}
+	if err := checkResource(gatewayURL, prm.Resource); err != nil {
+		return oauthDiscovery{}, err
+	}
 	if len(prm.AuthorizationServers) == 0 {
 		return oauthDiscovery{}, fmt.Errorf("protected resource metadata at %s names no authorization server", metadataURL)
 	}
@@ -284,17 +324,28 @@ func writeDiscoveryCache(cfg effectiveConfig, m map[string]oauthDiscovery) error
 	return writeFileAtomic(oauthDiscoveryPath(cfg), b, 0o600)
 }
 
+// cachedDiscovery is the cached discovery for cfg.URL, held to the same
+// resource check as a fresh one, so an entry from an older bmcp or an edited
+// file cannot bypass it.
+func cachedDiscovery(cfg effectiveConfig) (oauthDiscovery, bool) {
+	d, ok := readDiscoveryCache(cfg)[cfg.URL]
+	if !ok || d.URL != cfg.URL || d.Issuer == "" || d.TokenEndpoint == "" || checkResource(cfg.URL, d.Resource) != nil {
+		return oauthDiscovery{}, false
+	}
+	return d, true
+}
+
 // oauthDiscoveryFor returns the cached discovery for cfg.URL, or runs it when
-// fresh is set or nothing is cached.
+// fresh is set or nothing usable is cached.
 func (a *app) oauthDiscoveryFor(ctx context.Context, cfg effectiveConfig, fresh bool) (oauthDiscovery, error) {
-	cache := readDiscoveryCache(cfg)
-	if d, ok := cache[cfg.URL]; ok && !fresh && d.Issuer != "" && d.TokenEndpoint != "" {
+	if d, ok := cachedDiscovery(cfg); ok && !fresh {
 		return d, nil
 	}
 	d, err := a.discoverOAuth(ctx, cfg.URL)
 	if err != nil {
 		return d, err
 	}
+	cache := readDiscoveryCache(cfg)
 	cache[cfg.URL] = d
 	if err := writeDiscoveryCache(cfg, cache); err != nil {
 		a.warn("bmcp could not save the OAuth discovery for %s (%v); it is rediscovered next time", sanitizeURL(cfg.URL), err)
@@ -773,7 +824,7 @@ func (a *app) oauthClear(ctx context.Context, cfg effectiveConfig, allowUI bool)
 // describeOAuthToken is doctor's view of the OAuth token: cached discovery and
 // the store read without UI. Nothing is contacted and nothing is refreshed.
 func (a *app) describeOAuthToken(ctx context.Context, cfg effectiveConfig) (string, bool) {
-	d, ok := readDiscoveryCache(cfg)[cfg.URL]
+	d, ok := cachedDiscovery(cfg)
 	if !ok {
 		return "no sign-in recorded for this URL; run: " + oauthLoginCommand(cfg, resolvedBackend{}), true
 	}

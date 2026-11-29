@@ -259,11 +259,16 @@ browser, fails with a message naming the port if something else holds it, and
 stops listening after five minutes. If your authorization server allowlists
 client metadata URLs, or a firewall restricts loopback ports, allow those two.
 
+bmcp refuses protected resource metadata whose `resource` is not on the
+configured URL's origin (scheme, host and port; RFC 9728 section 3.3), so a URL
+that points at another gateway's metadata never receives that gateway's token.
+
 The tokens go in the same credential store as SSO tokens (see
 [SSO login and credential stores](#sso-login-and-credential-stores)), keyed by
-issuer, client id and gateway (on `aws-cli-cache`, as plaintext files under
-`~/.cache/bmcp/oauth/`), and the access token is refreshed with the
-refresh token as it nears expiry. Tool calls never open a browser: when there
+issuer, client id, resource and the configured URL (on `aws-cli-cache`, as
+plaintext files under `~/.cache/bmcp/oauth/`), so a token is only sent to the
+URL it was obtained for. The access token is refreshed
+with the refresh token as it nears expiry. Tool calls never open a browser: when there
 is no sign-in, or the refresh token has expired or been revoked, the call fails
 with `auth_failure` and a message naming the `bmcp login` command to run.
 `bmcp login` is idempotent, as for SSO. `bmcp clear` removes the sign-in for

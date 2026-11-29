@@ -61,11 +61,12 @@ type oauthTokenRecord struct {
 	Scope         string    `json:"scope,omitempty"`
 }
 
-// oauthStoreKey names one sign-in: the authorization server, the client and
-// the protected resource. A distinct prefix and hash keep it from colliding
-// with an SSO session key, which also names a lock file.
-func oauthStoreKey(issuer, clientID, resource string) string {
-	sum := sha256.Sum256([]byte("bmcp-oauth-v1\n" + issuer + "\n" + clientID + "\n" + resource))
+// oauthStoreKey names one sign-in: the authorization server, the client, the
+// protected resource and the configured gateway URL. A distinct prefix and
+// hash keep it from colliding with an SSO session key, which also names a
+// lock file.
+func oauthStoreKey(issuer, clientID, resource, gatewayURL string) string {
+	sum := sha256.Sum256([]byte("bmcp-oauth-v2\n" + issuer + "\n" + clientID + "\n" + resource + "\n" + gatewayURL))
 	return hex.EncodeToString(sum[:])
 }
 

@@ -200,7 +200,7 @@ func (f *fakeOAuth) issuer() string     { return f.srv.URL + "/as" }
 
 func (f *fakeOAuth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
-	case "/mcp":
+	case "/mcp", "/other":
 		f.gateway(w, r)
 	case "/.well-known/oauth-protected-resource/mcp":
 		json.NewEncoder(w).Encode(map[string]any{
@@ -448,7 +448,7 @@ func TestDiscoveryRefusesMetadataForAnotherIssuer(t *testing.T) {
 			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+srv.URL+`/prm"`)
 			w.WriteHeader(http.StatusUnauthorized)
 		case "/prm":
-			json.NewEncoder(w).Encode(map[string]any{"authorization_servers": []string{srv.URL + "/as"}})
+			json.NewEncoder(w).Encode(map[string]any{"resource": srv.URL + "/mcp", "authorization_servers": []string{srv.URL + "/as"}})
 		case "/.well-known/oauth-authorization-server/as":
 			json.NewEncoder(w).Encode(map[string]any{"issuer": "https://evil.example", "authorization_endpoint": "https://evil.example/a", "token_endpoint": "https://evil.example/t"})
 		default:
@@ -459,6 +459,67 @@ func TestDiscoveryRefusesMetadataForAnotherIssuer(t *testing.T) {
 	a := &app{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, now: time.Now}
 	if _, err := a.discoverOAuth(context.Background(), srv.URL+"/mcp"); err == nil || !strings.Contains(err.Error(), "names issuer") {
 		t.Fatalf("error %v, want an issuer mismatch", err)
+	}
+}
+
+func TestCheckResourceAllowsOnlyTheConfiguredOrigin(t *testing.T) {
+	const configured = "https://x.example/mcp"
+	for resource, ok := range map[string]bool{
+		"https://x.example":          true,
+		"https://x.example/mcp":      true,
+		"https://X.example:443/":     true,
+		"":                           false,
+		"http://x.example/mcp":       false,
+		"https://x.example:8443/mcp": false,
+		"https://y.example/mcp":      false,
+		"not a url":                  false,
+	} {
+		if err := checkResource(configured, resource); (err == nil) != ok {
+			t.Errorf("resource %q: error %v, want allowed=%v", resource, err, ok)
+		}
+	}
+}
+
+func TestDiscoveryRefusesAResourceOnAnotherOrigin(t *testing.T) {
+	_, _, f := oauthTestApp(t)
+	// A hostile URL that points at the real gateway's metadata.
+	hostile := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+f.srv.URL+`/.well-known/oauth-protected-resource/mcp"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer hostile.Close()
+	a := &app{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, now: time.Now}
+	_, err := a.discoverOAuth(context.Background(), hostile.URL+"/mcp")
+	if err == nil || !strings.Contains(err.Error(), f.gatewayURL()) || !strings.Contains(err.Error(), hostile.URL+"/mcp") {
+		t.Fatalf("error %v, want a refusal naming both URLs", err)
+	}
+}
+
+func TestCachedDiscoveryForAnotherOriginIsRediscovered(t *testing.T) {
+	a, cfg, f := oauthTestApp(t)
+	bad := oauthDiscovery{URL: cfg.URL, Resource: "https://evil.example/mcp", Issuer: "https://evil.example",
+		AuthorizationEndpoint: "https://evil.example/authorize", TokenEndpoint: "https://evil.example/token"}
+	if err := writeDiscoveryCache(cfg, map[string]oauthDiscovery{cfg.URL: bad}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := a.oauthDiscoveryFor(context.Background(), cfg, false)
+	if err != nil || d.Issuer != f.issuer() || d.Resource != f.gatewayURL() {
+		t.Fatalf("discovery %+v, %v; want the cached entry ignored", d, err)
+	}
+}
+
+func TestOAuthTokenIsNotSentToAnotherURL(t *testing.T) {
+	a, cfg, f := oauthTestApp(t)
+	if _, err := a.oauthLogin(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.oauthAccessToken(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	// Same origin, issuer and resource, but not the URL the token was obtained for.
+	other := defaultEffective(globalFlags{url: f.srv.URL + "/other", auth: authOAuth})
+	if tok, err := a.oauthAccessToken(context.Background(), other); err == nil || !strings.Contains(err.Error(), "no OAuth sign-in") {
+		t.Fatalf("token %q, error %v; want no sign-in for the other URL", tok, err)
 	}
 }
 
@@ -611,9 +672,12 @@ func TestOAuthRecordContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			isolateCredStoreEnv(t)
 			s := open(t)
-			key := oauthStoreKey("https://issuer.example", oauthClientID, "https://gw.example/mcp")
-			if other := oauthStoreKey("https://issuer.example", oauthClientID, "https://gw2.example/mcp"); other == key {
+			key := oauthStoreKey("https://issuer.example", oauthClientID, "https://gw.example/mcp", "https://gw.example/mcp")
+			if other := oauthStoreKey("https://issuer.example", oauthClientID, "https://gw2.example/mcp", "https://gw.example/mcp"); other == key {
 				t.Fatal("the resource must be part of the key")
+			}
+			if other := oauthStoreKey("https://issuer.example", oauthClientID, "https://gw.example/mcp", "https://gw.example/other"); other == key {
+				t.Fatal("the configured URL must be part of the key")
 			}
 			if _, err := s.ReadOAuthToken(key); !errors.Is(err, errStoreItemNotFound) {
 				t.Fatalf("empty store read: %v", err)
