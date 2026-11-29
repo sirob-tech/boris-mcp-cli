@@ -176,11 +176,20 @@ func oauthEndpointAllowed(raw string) error {
 	return fmt.Errorf("%q is not https", raw)
 }
 
+// oauthHTTP never follows a redirect: a 307 or 308 would re-send a code,
+// verifier or refresh token to wherever it points, plain http included.
 func (a *app) oauthHTTP() httpDoer {
-	if a.httpClient != nil {
-		return a.httpClient
+	c := &http.Client{Timeout: 30 * time.Second}
+	switch hc := a.httpClient.(type) {
+	case nil:
+	case *http.Client:
+		cp := *hc
+		c = &cp
+	default:
+		return hc // a test double, which follows nothing
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c
 }
 
 func (a *app) getJSON(ctx context.Context, raw string, v any) error {

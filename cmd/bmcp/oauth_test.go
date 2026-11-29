@@ -523,6 +523,30 @@ func TestOAuthTokenIsNotSentToAnotherURL(t *testing.T) {
 	}
 }
 
+func TestOAuthRequestsDoNotFollowRedirects(t *testing.T) {
+	var followed atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed.Store(true)
+			return
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	a := &app{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, now: time.Now}
+	_, err := a.tokenRequest(context.Background(), srv.URL+"/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"secret"}})
+	var te *oauthTokenError
+	if !errors.As(err, &te) || te.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("error %v, want the 307 itself", err)
+	}
+	if err := a.getJSON(context.Background(), srv.URL+"/prm", &struct{}{}); err == nil {
+		t.Fatal("a redirected GET must fail, not follow")
+	}
+	if followed.Load() {
+		t.Fatal("a redirect was followed")
+	}
+}
+
 func TestLoginSignsInAndSyncSendsTheBearerToken(t *testing.T) {
 	a, cfg, f := oauthTestApp(t)
 	t.Chdir(t.TempDir())

@@ -262,6 +262,7 @@ client metadata URLs, or a firewall restricts loopback ports, allow those two.
 bmcp refuses protected resource metadata whose `resource` is not on the
 configured URL's origin (scheme, host and port; RFC 9728 section 3.3), so a URL
 that points at another gateway's metadata never receives that gateway's token.
+OAuth requests do not follow redirects.
 
 The tokens go in the same credential store as SSO tokens (see
 [SSO login and credential stores](#sso-login-and-credential-stores)), keyed by
