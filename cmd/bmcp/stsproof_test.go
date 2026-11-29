@@ -91,7 +91,7 @@ func TestSTSProofIsAPresignedGetCallerIdentity(t *testing.T) {
 		checks := map[string]string{
 			"Action": "GetCallerIdentity", "Version": "2011-06-15", "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
 			"X-Amz-Credential": "AKIDEXAMPLE/20261128/eu-west-1/sts/aws4_request", "X-Amz-Date": "20261128T120000Z",
-			"X-Amz-Expires": "60", "X-Amz-SignedHeaders": "host;x-boris-gateway-id",
+			"X-Amz-Expires": "900", "X-Amz-SignedHeaders": "host;x-boris-gateway-id",
 		}
 		if withToken {
 			checks["X-Amz-Security-Token"] = "session-token"

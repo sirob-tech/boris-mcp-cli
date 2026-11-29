@@ -352,8 +352,9 @@ In SigV4 mode, when the URL is an AgentCore gateway host
 also carries an `x-boris-sts-proof` header, so the gateway can record which IAM
 Identity Center session made the call. Its value is `v1.` followed by the
 unpadded base64url encoding of a presigned `sts:GetCallerIdentity` URL for
-`https://sts.<region>.amazonaws.com/`, valid for 60 seconds. It is signed with
-the same credentials as the request it rides on, and its signed headers include
+`https://sts.<region>.amazonaws.com/`, valid for 900 seconds, since the
+gateway checks it after the tool returns. It is signed with the same
+credentials as the request it rides on, and its signed headers include
 `x-boris-gateway-id`, the gateway id, which is not sent: the gateway supplies it
 when it replays the URL, so a proof only verifies at the gateway it was made
 for. A value over 6144 bytes fails the call locally. Other hosts, such as a

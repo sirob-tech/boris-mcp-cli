@@ -15,13 +15,14 @@ import (
 
 // The STS proof lets the gateway learn which IAM Identity Center session
 // signed a SigV4 call: a presigned sts:GetCallerIdentity URL the gateway
-// replays, made from the same credentials as the call it rides on.
+// replays, made from the same credentials as the call it rides on. It lives
+// 900 s because the gateway verifies it after the tool returns.
 const (
 	stsProofHeader      = "x-boris-sts-proof"
 	stsProofGatewayHdr  = "x-boris-gateway-id"
 	stsProofVersion     = "v1."
 	stsProofMaxBytes    = 6144
-	stsProofExpiresSecs = "60"
+	stsProofExpiresSecs = "900"
 )
 
 // agentCoreGateway is the gateway id and region from an AgentCore gateway
