@@ -604,7 +604,8 @@ func (a *app) cmdLogin(flags globalFlags, args []string) int {
 	// spawning `bmcp login` with stdin from /dev/null while its operator approves
 	// in a window that is already open. cfg.NonInteractive is how a caller says
 	// nobody is there to approve, and it is honoured above.
-	//
+
+	// An OAuth gateway signs in through its own authorization server.
 	if cfg.oauth() {
 		return a.cmdLoginOAuth(flags, cfg)
 	}
@@ -733,10 +734,10 @@ func (a *app) cmdClear(flags globalFlags, args []string) int {
 	defer cancel()
 	var out ssoClearOutcome
 	profile := ""
-	oauthClear := !flags.clearAll && cfg.oauth()
+	oauthMode := !flags.clearAll && cfg.oauth()
 	if flags.clearAll {
 		out, err = a.ssoClearAll(ctx, cfg, allowUI)
-	} else if oauthClear {
+	} else if oauthMode {
 		if cfg.URL == "" {
 			return a.fail(flags, exitConfig, "not_configured", "BORIS MCP is not configured, so there is no OAuth sign-in to clear; bmcp clear --all clears every stored item")
 		}
@@ -781,7 +782,7 @@ func (a *app) cmdClear(flags globalFlags, args []string) int {
 	}
 	store := backendLabel(out.Backend.Name)
 	switch {
-	case oauthClear:
+	case oauthMode:
 		fmt.Fprintf(a.stdout, "Cleared the OAuth sign-in for %s from the %s credential store.\n", strings.Join(out.Sessions, ", "), store)
 	case !flags.clearAll:
 		fmt.Fprintf(a.stdout, "Cleared AWS SSO session %s (profile %s) from the %s credential store: its token, client registration and cached role credentials.\n",

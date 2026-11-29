@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -145,31 +146,31 @@ func (a *app) oauthHTTP() httpDoer {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
-func (a *app) getJSON(ctx context.Context, raw string, v any) (int, error) {
+func (a *app) getJSON(ctx context.Context, raw string, v any) error {
 	if err := oauthEndpointAllowed(raw); err != nil {
-		return 0, err
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := a.oauthHTTP().Do(req)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, oauthMaxBody))
 	if err != nil {
-		return resp.StatusCode, err
+		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, fmt.Errorf("GET %s: HTTP %d", raw, resp.StatusCode)
+		return fmt.Errorf("GET %s: HTTP %d", raw, resp.StatusCode)
 	}
 	if err := json.Unmarshal(b, v); err != nil {
-		return resp.StatusCode, fmt.Errorf("GET %s: not JSON: %w", raw, err)
+		return fmt.Errorf("GET %s: not JSON: %w", raw, err)
 	}
-	return resp.StatusCode, nil
+	return nil
 }
 
 // discoverOAuth follows the gateway's 401 to its authorization server.
@@ -187,7 +188,7 @@ func (a *app) discoverOAuth(ctx context.Context, gatewayURL string) (oauthDiscov
 		AuthorizationServers []string `json:"authorization_servers"`
 		ScopesSupported      []string `json:"scopes_supported"`
 	}
-	if _, err := a.getJSON(ctx, metadataURL, &prm); err != nil {
+	if err := a.getJSON(ctx, metadataURL, &prm); err != nil {
 		return oauthDiscovery{}, fmt.Errorf("protected resource metadata: %w", err)
 	}
 	if len(prm.AuthorizationServers) == 0 {
@@ -233,7 +234,7 @@ func (a *app) authorizationServerMetadata(ctx context.Context, issuer string) (a
 	var errs []error
 	for _, c := range candidates {
 		var m authServerMetadata
-		if _, err := a.getJSON(ctx, c, &m); err != nil {
+		if err := a.getJSON(ctx, c, &m); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -249,21 +250,12 @@ func (a *app) authorizationServerMetadata(ctx context.Context, issuer string) (a
 				return authServerMetadata{}, fmt.Errorf("authorization server metadata at %s: %w", c, err)
 			}
 		}
-		if len(m.CodeChallengeMethodsSupported) > 0 && !containsString(m.CodeChallengeMethodsSupported, "S256") {
+		if len(m.CodeChallengeMethodsSupported) > 0 && !slices.Contains(m.CodeChallengeMethodsSupported, "S256") {
 			return authServerMetadata{}, fmt.Errorf("authorization server %s does not support S256 PKCE", issuer)
 		}
 		return m, nil
 	}
 	return authServerMetadata{}, fmt.Errorf("no authorization server metadata for %s: %w", issuer, errors.Join(errs...))
-}
-
-func containsString(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 // The discovery cache spares every call three round trips. It holds public
@@ -419,10 +411,17 @@ func (a *app) tokenRequest(ctx context.Context, endpoint string, form url.Values
 func (a *app) oauthRecord(d oauthDiscovery, out oauthTokenResponse) oauthTokenRecord {
 	rec := oauthTokenRecord{Issuer: d.Issuer, ClientID: oauthClientID, Resource: d.Resource, TokenEndpoint: d.TokenEndpoint,
 		AccessToken: out.AccessToken, TokenType: out.TokenType, RefreshToken: out.RefreshToken, Scope: out.Scope}
-	if out.ExpiresIn > 0 {
-		rec.ExpiresAt = a.now().Add(time.Duration(out.ExpiresIn) * time.Second).UTC()
-	}
+	rec.ExpiresAt = expiresAt(a.now(), out.ExpiresIn)
 	return rec
+}
+
+// expiresAt is when a token issued at now with expires_in secs lapses; zero
+// when the server named no lifetime.
+func expiresAt(now time.Time, secs int64) time.Time {
+	if secs <= 0 {
+		return time.Time{}
+	}
+	return now.Add(time.Duration(secs) * time.Second).UTC()
 }
 
 // oauthBrowserSignIn is the authorization code flow with S256 PKCE. The
@@ -542,10 +541,7 @@ func (a *app) oauthRefresh(ctx context.Context, store credStore, key string, see
 	}
 	next := cur
 	next.AccessToken, next.TokenType = out.AccessToken, out.TokenType
-	next.ExpiresAt = time.Time{}
-	if out.ExpiresIn > 0 {
-		next.ExpiresAt = now.Add(time.Duration(out.ExpiresIn) * time.Second).UTC()
-	}
+	next.ExpiresAt = expiresAt(now, out.ExpiresIn)
 	if out.RefreshToken != "" {
 		next.RefreshToken = out.RefreshToken
 	}
@@ -588,11 +584,7 @@ func (a *app) oauthAccessToken(ctx context.Context, cfg effectiveConfig) (string
 	}
 	store, backend, err := a.openSSOStore(ctx, cfg, a.oauthAllowUI(cfg))
 	if err != nil {
-		var locked *storeLockedError
-		if errors.As(err, &locked) {
-			return "", authError{&remediedError{msg: fmt.Sprintf("%s (%s store: %s)", locked.Remedy("", backend), locked.Backend, locked.Reason), err: err}}
-		}
-		return "", authError{fmt.Errorf("credential store: %w", err)}
+		return "", storeAuthError(fmt.Errorf("credential store: %w", err), backend)
 	}
 	loginNeeded := func(reason string) error {
 		return authError{fmt.Errorf("%s; sign in again, run: %s", reason, oauthLoginCommand(cfg, backend))}
@@ -603,11 +595,7 @@ func (a *app) oauthAccessToken(ctx context.Context, cfg effectiveConfig) (string
 	case errors.Is(err, errStoreItemNotFound):
 		return "", loginNeeded(fmt.Sprintf("there is no OAuth sign-in for %s in the %s credential store", sanitizeURL(cfg.URL), backend.Name))
 	case err != nil:
-		var locked *storeLockedError
-		if errors.As(err, &locked) {
-			return "", authError{&remediedError{msg: fmt.Sprintf("%s (%s store: %s)", locked.Remedy("", backend), locked.Backend, locked.Reason), err: err}}
-		}
-		return "", authError{err}
+		return "", storeAuthError(err, backend)
 	}
 	now := a.now()
 	if oauthUsable(rec, now, oauthAccessMargin) {
@@ -627,6 +615,16 @@ func (a *app) oauthAccessToken(ctx context.Context, cfg effectiveConfig) (string
 		return "", loginNeeded("the OAuth sign-in expired and its refresh was rejected")
 	}
 	return "", authError{err}
+}
+
+// storeAuthError is a credential store failure as an auth error; a locked
+// store carries the command that unlocks it.
+func storeAuthError(err error, backend resolvedBackend) error {
+	var locked *storeLockedError
+	if errors.As(err, &locked) {
+		return authError{&remediedError{msg: fmt.Sprintf("%s (%s store: %s)", locked.Remedy("", backend), locked.Backend, locked.Reason), err: err}}
+	}
+	return authError{err}
 }
 
 // issuedOAuthToken is the access token a request carried, so a gateway 401
