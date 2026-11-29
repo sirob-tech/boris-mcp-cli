@@ -854,7 +854,10 @@ func (a *app) ssoClearAll(ctx context.Context, cfg effectiveConfig, allowUI bool
 	}
 	errs := []error{g.DiscardAllLogins(), store.ClearAll(keys)}
 	if dir, err := bmcpCacheDir(); err == nil {
-		errs = append(errs, os.RemoveAll(filepath.Join(dir, "creds")))
+		errs = append(errs, os.RemoveAll(filepath.Join(dir, "creds")), os.RemoveAll(filepath.Join(dir, "oauth")))
+	}
+	if cfg.Home != "" {
+		errs = append(errs, removeIfExists(oauthDiscoveryPath(cfg)))
 	}
 	return out, errors.Join(errs...)
 }
@@ -863,8 +866,9 @@ func (a *app) ssoClearAll(ctx context.Context, cfg effectiveConfig, allowUI bool
 // signed with. Per request, not per app: serve runs calls concurrently, and a
 // late rejection of one must not evict what a later call signed with.
 type ssoIssuedSlot struct {
-	mu  sync.Mutex
-	iss *issuedRoleCreds
+	mu    sync.Mutex
+	iss   *issuedRoleCreds
+	oauth *issuedOAuthToken
 }
 
 type ssoIssuedKey struct{}
@@ -891,6 +895,17 @@ func (s *ssoIssuedSlot) take() *issuedRoleCreds {
 	defer s.mu.Unlock()
 	iss := s.iss
 	s.iss = nil
+	return iss
+}
+
+func (s *ssoIssuedSlot) takeOAuth() *issuedOAuthToken {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	iss := s.oauth
+	s.oauth = nil
 	return iss
 }
 

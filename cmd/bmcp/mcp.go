@@ -26,9 +26,14 @@ type mcpClient struct {
 	region     string
 	service    string
 	creds      aws.Credentials
-	sessionID  string
-	verbose    bool
-	stderr     io.Writer
+	// bearer is the OAuth access token; set, it replaces SigV4 entirely.
+	bearer string
+	// gatewayID and gatewayRegion feed the STS proof; empty sends none.
+	gatewayID     string
+	gatewayRegion string
+	sessionID     string
+	verbose       bool
+	stderr        io.Writer
 }
 
 type jsonRPCRequest struct {
@@ -182,6 +187,8 @@ func isAuthErr(err error) bool {
 type httpStatusError struct {
 	status int
 	body   string
+	// bearer marks a request that carried an OAuth access token, not SigV4.
+	bearer bool
 }
 
 // The 401 hint rides on Error() rather than on doctor's row, so every path that
@@ -196,7 +203,10 @@ type httpStatusError struct {
 // the operator's credentials would be a misdiagnosis.
 func (e *httpStatusError) Error() string {
 	msg := fmt.Sprintf("remote MCP HTTP %d: %s", e.status, e.body)
-	if e.rejectedCredentials() {
+	switch {
+	case e.rejectedCredentials() && e.bearer:
+		msg += " (the BORIS gateway rejected the OAuth access token; if the sign-in was revoked, run: bmcp login)"
+	case e.rejectedCredentials():
 		msg += " (the BORIS gateway rejected the signed request, so the credentials it was signed with are not valid for it)"
 	}
 	return msg
@@ -312,7 +322,8 @@ func (a *app) callTool(ctx context.Context, cfg effectiveConfig, name string, in
 }
 
 // afterGatewayRejection evicts the cached role credentials a rejected request
-// was signed with, so the next invocation mints fresh ones. No replay, the SSO
+// was signed with, or the OAuth access token it carried, so the next
+// invocation mints or refreshes fresh ones. No replay, the SSO
 // token is left alone, and err is returned unchanged with no login remedy: a
 // 401 also covers a wrong signing region, which no login repairs.
 func (a *app) afterGatewayRejection(issued *ssoIssuedSlot, err error) error {
@@ -325,10 +336,26 @@ func (a *app) afterGatewayRejection(issued *ssoIssuedSlot, err error) error {
 	if evictErr := evictRejectedSSOCreds(ctx, issued.take()); evictErr != nil {
 		fmt.Fprintf(a.prose(), "bmcp could not drop the cached role credentials the gateway rejected: %v\n", evictErr)
 	}
+	if evictErr := evictRejectedOAuthToken(ctx, issued.takeOAuth()); evictErr != nil {
+		fmt.Fprintf(a.prose(), "bmcp could not drop the OAuth access token the gateway rejected: %v\n", evictErr)
+	}
 	return err
 }
 
 func (a *app) newMCPClient(ctx context.Context, cfg effectiveConfig, timeout time.Duration) (*mcpClient, error) {
+	doer := a.httpClient
+	if doer == nil {
+		doer = &http.Client{Timeout: timeout}
+	}
+	if cfg.oauth() {
+		token, err := a.oauthAccessToken(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+		return &mcpClient{httpClient: doer, url: cfg.URL, bearer: token, verbose: cfg.NonInteractive, stderr: a.stderr}, nil
+	}
+	// Retrieved once: every request this client sends, and the STS proof each
+	// carries, is signed from this one snapshot, so their access keys match.
 	creds, sdkRegion, err := a.loadCredentials(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -337,15 +364,13 @@ func (a *app) newMCPClient(ctx context.Context, cfg effectiveConfig, timeout tim
 	if region == "" {
 		return nil, errors.New("AWS region could not be inferred; set --region, BMCP_REGION, or an AWS profile/default region")
 	}
-	doer := a.httpClient
-	if doer == nil {
-		doer = &http.Client{Timeout: timeout}
-	}
-	return &mcpClient{
+	c := &mcpClient{
 		httpClient: doer,
 		url:        cfg.URL, region: region, service: cfg.Service, creds: creds,
 		verbose: cfg.NonInteractive, stderr: a.stderr,
-	}, nil
+	}
+	c.gatewayID, c.gatewayRegion, _ = agentCoreGateway(cfg.URL)
+	return c, nil
 }
 
 func (c *mcpClient) initialize(ctx context.Context) (serverInfo, error) {
@@ -486,9 +511,8 @@ func (c *mcpClient) rpc(ctx context.Context, rpcReq jsonRPCRequest, expectRespon
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(body)
-	if err := v4.NewSigner().SignHTTP(ctx, c.creds, req, hex.EncodeToString(sum[:]), c.service, c.region, time.Now().UTC()); err != nil {
-		return nil, authError{err}
+	if err := c.authorize(ctx, req, body); err != nil {
+		return nil, err
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -514,7 +538,7 @@ func (c *mcpClient) rpc(ctx context.Context, rpcReq jsonRPCRequest, expectRespon
 			// that the two are not the same event.
 			body = strings.TrimSpace(body + " (body could not be read in full: " + readErr.Error() + ")")
 		}
-		return nil, &httpStatusError{status: resp.StatusCode, body: body}
+		return nil, &httpStatusError{status: resp.StatusCode, body: body, bearer: c.bearer != ""}
 	}
 	if readErr != nil {
 		return nil, readErr
@@ -538,6 +562,28 @@ func (c *mcpClient) rpc(ctx context.Context, rpcReq jsonRPCRequest, expectRespon
 		return nil, fmt.Errorf("MCP error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
 	}
 	return rpcResp.Result, nil
+}
+
+// authorize adds the bearer token, or the STS proof and then the SigV4
+// signature. The proof goes first so the outer signature covers it too.
+func (c *mcpClient) authorize(ctx context.Context, req *http.Request, body []byte) error {
+	if c.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearer)
+		return nil
+	}
+	now := time.Now().UTC()
+	if c.gatewayID != "" {
+		proof, err := stsProof(ctx, c.creds, c.gatewayID, c.gatewayRegion, now)
+		if err != nil {
+			return authError{err}
+		}
+		req.Header.Set(stsProofHeader, proof)
+	}
+	sum := sha256.Sum256(body)
+	if err := v4.NewSigner().SignHTTP(ctx, c.creds, req, hex.EncodeToString(sum[:]), c.service, c.region, now); err != nil {
+		return authError{err}
+	}
+	return nil
 }
 
 func (c *mcpClient) newRequest(ctx context.Context, body []byte) (*http.Request, error) {

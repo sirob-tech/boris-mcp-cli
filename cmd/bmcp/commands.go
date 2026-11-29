@@ -337,7 +337,7 @@ func (a *app) selectFormat(flags *globalFlags) {
 
 func (a *app) cmdInit(flags globalFlags, args []string) int {
 	if len(args) != 0 {
-		return a.fail(flags, exitValidation, "usage", "usage: bmcp init [--url <url>] [--profile <profile>] [--backend <name>]")
+		return a.fail(flags, exitValidation, "usage", "usage: bmcp init [--url <url>] [--auth oauth|sigv4] [--profile <profile>] [--backend <name>]")
 	}
 	cfg, exists, err := a.loadEffective(flags, false)
 	if err != nil {
@@ -366,6 +366,11 @@ func (a *app) cmdInit(flags globalFlags, args []string) int {
 				cfg.URL = v
 			}
 		}
+	} else if !exists && flags.url == "" {
+		return a.fail(flags, exitConfig, "not_configured", "BORIS MCP is not configured.\nRun interactively: bmcp init\nOr non-interactively: bmcp init --url <url>")
+	}
+	authMode := a.initAuthMode(flags, fileCfg)
+	if interactive && authMode != authOAuth {
 		fmt.Fprintf(a.stderr, "AWS profile (optional, blank uses AWS defaults)")
 		if cfg.Profile != "" {
 			fmt.Fprintf(a.stderr, " [%s]", cfg.Profile)
@@ -377,9 +382,8 @@ func (a *app) cmdInit(flags globalFlags, args []string) int {
 				cfg.Profile, cfg.ProfileSource = v, profileSourcePrompt
 			}
 		}
-	} else if !exists && flags.url == "" {
-		return a.fail(flags, exitConfig, "not_configured", "BORIS MCP is not configured.\nRun interactively: bmcp init\nOr non-interactively: bmcp init --url <url>")
 	}
+	fileCfg.Auth = authMode
 
 	if flags.url != "" {
 		fileCfg.URL = flags.url
@@ -420,6 +424,20 @@ func (a *app) cmdInit(flags globalFlags, args []string) int {
 	if oldURL != "" && oldURL != fileCfg.URL {
 		_ = os.Remove(cfg.ToolsPath)
 	}
+	// An OAuth gateway answers nothing until someone signs in, so an operator
+	// at the wizard does that now; an unattended init's sync names `bmcp login`.
+	if fileCfg.Auth == authOAuth && interactive {
+		signIn, _, err := a.loadEffective(flags, false)
+		if err != nil {
+			return a.fail(flags, exitConfig, "config_invalid", err.Error())
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), ssoLoginTimeout)
+		_, err = a.oauthLogin(ctx, signIn)
+		cancel()
+		if err != nil {
+			return a.fail(flags, exitAuth, "oauth_login_failed", fmt.Sprintf("the OAuth sign-in for %s failed: %v", sanitizeURL(fileCfg.URL), err))
+		}
+	}
 	refreshInstructions := !interactive
 	if code := a.cmdSyncWithRefresh(flags, refreshInstructions, false); code != 0 {
 		return code
@@ -435,6 +453,43 @@ func (a *app) cmdInit(flags globalFlags, args []string) int {
 		}
 	}
 	return 0
+}
+
+// initAuthMode is --auth when given; otherwise what an unsigned request to the
+// gateway shows, probed when the URL is new or no mode is saved yet. An
+// answer showing neither mode is saved as unset, which means SigV4.
+func (a *app) initAuthMode(flags globalFlags, saved configFile) string {
+	if flags.auth != "" {
+		return flags.auth
+	}
+	target := firstNonEmpty(flags.url, saved.URL)
+	if target == "" || validateURL(target, flags.allowHTTP) != nil {
+		return saved.Auth
+	}
+	if saved.Auth != "" && target == saved.URL {
+		return saved.Auth
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	probe, err := a.probeGateway(ctx, target)
+	detail := ""
+	if err != nil {
+		detail = err.Error()
+	} else if mode := probe.classify(); mode != "" {
+		fmt.Fprintf(a.prose(), "The gateway takes %s.\n", authLabel(mode))
+		return mode
+	} else {
+		detail = probe.describe()
+	}
+	a.warn("bmcp could not tell whether %s takes OAuth or AWS SigV4 (%s), so no auth mode was saved and calls use SigV4; pass --auth oauth or --auth sigv4 to bmcp init to choose", sanitizeURL(target), detail)
+	return ""
+}
+
+func authLabel(mode string) string {
+	if mode == authOAuth {
+		return "OAuth sign-in"
+	}
+	return "AWS SigV4"
 }
 
 func (a *app) cmdHelp(flags globalFlags, args []string) int {
@@ -549,7 +604,11 @@ func (a *app) cmdLogin(flags globalFlags, args []string) int {
 	// spawning `bmcp login` with stdin from /dev/null while its operator approves
 	// in a window that is already open. cfg.NonInteractive is how a caller says
 	// nobody is there to approve, and it is honoured above.
-	//
+
+	// An OAuth gateway signs in through its own authorization server.
+	if cfg.oauth() {
+		return a.cmdLoginOAuth(flags, cfg)
+	}
 	// The budget bmcp's own login gets, rather than whatever a caller's command
 	// happened to leave. See ssoLoginTimeout.
 	ctx, cancel := context.WithTimeout(context.Background(), ssoLoginTimeout)
@@ -609,6 +668,46 @@ func (a *app) cmdLogin(flags globalFlags, args []string) int {
 	return 0
 }
 
+// cmdLoginOAuth is `bmcp login` when the gateway takes OAuth: idempotent like
+// the SSO login, and its failures never named auth_failure for the same reason.
+func (a *app) cmdLoginOAuth(flags globalFlags, cfg effectiveConfig) int {
+	if flags.loginDeviceCode {
+		return a.fail(flags, exitValidation, "usage", "--device-code is for AWS SSO logins; the OAuth sign-in always returns to this machine's browser")
+	}
+	if cfg.URL == "" {
+		return a.fail(flags, exitConfig, "not_configured", "BORIS MCP is not configured.\nRun interactively: bmcp init\nOr non-interactively: bmcp init --url <url>")
+	}
+	if err := validateURL(cfg.URL, flags.allowHTTP); err != nil {
+		return a.fail(flags, exitConfig, "url_invalid", err.Error())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ssoLoginTimeout)
+	defer cancel()
+	res, err := a.oauthLogin(ctx, cfg)
+	if err != nil {
+		name := "oauth_login_failed"
+		var locked *storeLockedError
+		if errors.As(err, &locked) {
+			name = errNameStoreLocked
+		}
+		return a.fail(flags, exitAuth, name, fmt.Sprintf("the OAuth sign-in for %s failed: %v", sanitizeURL(cfg.URL), err))
+	}
+	target := sanitizeURL(cfg.URL)
+	switch {
+	case res.AlreadyValid:
+		fmt.Fprintf(a.stdout, "The OAuth sign-in for %s is already valid, until %s. Nothing to do.\n", target, formatExpiry(res.ExpiresAt))
+	case res.Refreshed:
+		fmt.Fprintf(a.stdout, "Refreshed the OAuth sign-in for %s. The access token is valid until %s.\n", target, formatExpiry(res.ExpiresAt))
+	default:
+		fmt.Fprintf(a.stdout, "Signed in to %s through %s. The access token is valid until %s.\n", target, res.Issuer, formatExpiry(res.ExpiresAt))
+	}
+	refresh := "yes"
+	if !res.Refreshable {
+		refresh = "no, so a browser sign-in is needed again when it expires"
+	}
+	fmt.Fprintf(a.stdout, "Stored in the %s credential store; refreshable: %s.\n", backendLabel(res.Backend.Name), refresh)
+	return 0
+}
+
 // backendLabel names a store, flagging the one that keeps tokens in plaintext.
 func backendLabel(name backendName) string {
 	if name == backendAWSCLICache {
@@ -635,8 +734,14 @@ func (a *app) cmdClear(flags globalFlags, args []string) int {
 	defer cancel()
 	var out ssoClearOutcome
 	profile := ""
+	oauthMode := !flags.clearAll && cfg.oauth()
 	if flags.clearAll {
 		out, err = a.ssoClearAll(ctx, cfg, allowUI)
+	} else if oauthMode {
+		if cfg.URL == "" {
+			return a.fail(flags, exitConfig, "not_configured", "BORIS MCP is not configured, so there is no OAuth sign-in to clear; bmcp clear --all clears every stored item")
+		}
+		out, err = a.oauthClear(ctx, cfg, allowUI)
 	} else {
 		profile = a.ssoProfileFor(ctx, cfg)
 		if profile != "" {
@@ -677,6 +782,8 @@ func (a *app) cmdClear(flags globalFlags, args []string) int {
 	}
 	store := backendLabel(out.Backend.Name)
 	switch {
+	case oauthMode:
+		fmt.Fprintf(a.stdout, "Cleared the OAuth sign-in for %s from the %s credential store.\n", strings.Join(out.Sessions, ", "), store)
 	case !flags.clearAll:
 		fmt.Fprintf(a.stdout, "Cleared AWS SSO session %s (profile %s) from the %s credential store: its token, client registration and cached role credentials.\n",
 			strings.Join(out.Sessions, ", "), profile, store)
@@ -687,7 +794,7 @@ func (a *app) cmdClear(flags globalFlags, args []string) int {
 		}
 		fmt.Fprintln(a.stdout, ".")
 	default:
-		fmt.Fprintf(a.stdout, "Cleared every bmcp item from the %s credential store, and bmcp's cached role credentials.\n", store)
+		fmt.Fprintf(a.stdout, "Cleared every bmcp item from the %s credential store, including OAuth sign-ins, and bmcp's cached role credentials.\n", store)
 	}
 	if loggedOutCLI {
 		fmt.Fprintln(a.stdout, "The AWS CLI reads the same aws-cli-cache token files, so this also logs the AWS CLI out of those sessions.")
@@ -1189,9 +1296,23 @@ func (a *app) cmdDoctor(flags globalFlags, args []string) int {
 		// and a fact about what a particular row tested goes here. Unified "for
 		// consistency" it would produce `(using AWS profile x — found, not
 		// verified)` on every auth failure, which is nonsense on an error path.
-		source := a.describeCredentialSource(cfg)
-		add("credentials", true, source+" — found, not verified")
-		a.addSSOStoreRows(cfg, add)
+		// Not "auth ...": the `auth` row is the deep path's verdict, and a row
+		// sharing its first word would read as that verdict on the local path.
+		add("gateway auth", true, fmt.Sprintf("%s (from %s)", cfg.Auth, cfg.AuthSource))
+		var source string
+		if cfg.oauth() {
+			// The OAuth counterpart of the credentials and SSO store rows: local,
+			// prompt-free, and a statement rather than a verdict.
+			source = "an OAuth sign-in"
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			msg, ok := a.describeOAuthToken(ctx, cfg)
+			cancel()
+			add("oauth token", ok, msg)
+		} else {
+			source = a.describeCredentialSource(cfg)
+			add("credentials", true, source+" — found, not verified")
+			a.addSSOStoreRows(cfg, add)
+		}
 		disk, diskErr := readCache(cfg.ToolsPath)
 		deep = flags.doctorDeep || !a.catalogIsFresh(cfg, disk, diskErr)
 		if deep {
@@ -1536,7 +1657,7 @@ func (a *app) cmdInstall(flags globalFlags, args []string) int {
 
 func usage(w io.Writer) {
 	fmt.Fprint(w, `Usage:
-  bmcp init [--url <url>] [--profile <profile>] [--backend <name>]
+  bmcp init [--url <url>] [--auth oauth|sigv4] [--profile <profile>] [--backend <name>]
   bmcp install <claude-code|codex|opencode|cursor|kiro|all> [--scope user|project]
   bmcp sync
   bmcp doctor [--deep]
@@ -1562,6 +1683,8 @@ Flags for bmcp login:
                                instead of a redirect to this one. The default
                                over SSH; also BMCP_SSO_DEVICE_CODE=1, or
                                sso_flow = "device-code" in config.toml
+  With auth = "oauth", signs in to the gateway's authorization server instead:
+  the browser returns to http://127.0.0.1:8789/callback
 
 Flags for bmcp clear:
   (none)                       Delete the stored AWS SSO session for the profile
@@ -1570,6 +1693,7 @@ Flags for bmcp clear:
                                only; nothing is revoked
   --all                        Delete every bmcp item in the credential store and
                                all cached role credentials
+  With auth = "oauth", (none) deletes the OAuth sign-in for the configured URL
 
 Flags for bmcp serve:
   (none)                       Speak MCP over stdin and stdout, re-exporting the
@@ -1597,6 +1721,9 @@ Global flags:
                                Takes no arguments and no command
   --no-auto-update             Do not update automatically during this command
   --url, -u <url>              Override BORIS MCP URL
+  --auth <oauth|sigv4>         How to authenticate to the gateway, overriding
+                               auth in config.toml. bmcp init sets that key by
+                               probing the URL; without it, SigV4
   --profile, -p <profile>      Use this AWS profile, ahead of any credentials
                                the environment carries
   --backend <name>             Credential store for SSO tokens and role

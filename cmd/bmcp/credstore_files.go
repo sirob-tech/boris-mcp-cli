@@ -21,6 +21,7 @@ import (
 type awsCLICacheStore struct {
 	tokenDir string
 	credsDir string
+	oauthDir string
 }
 
 func newAWSCLICacheStore() (*awsCLICacheStore, error) {
@@ -35,6 +36,7 @@ func newAWSCLICacheStore() (*awsCLICacheStore, error) {
 	return &awsCLICacheStore{
 		tokenDir: filepath.Join(home, ".aws", "sso", "cache"),
 		credsDir: filepath.Join(cache, "creds"),
+		oauthDir: filepath.Join(cache, "oauth"),
 	}, nil
 }
 
@@ -117,7 +119,42 @@ func (s *awsCLICacheStore) ClearAll(sessionKeys []string) error {
 	if err := os.RemoveAll(s.credsDir); err != nil {
 		errs = append(errs, err)
 	}
+	if err := os.RemoveAll(s.oauthDir); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+// OAuth tokens sit in bmcp's cache dir, plaintext like everything else this
+// backend keeps: the AWS CLI has no use for them.
+func (s *awsCLICacheStore) oauthPath(key string) string {
+	return filepath.Join(s.oauthDir, key+".json")
+}
+
+func (s *awsCLICacheStore) ReadOAuthToken(key string) (oauthTokenRecord, error) {
+	var rec oauthTokenRecord
+	if err := validStoreKey(key); err != nil {
+		return rec, err
+	}
+	return rec, readJSONFile(s.oauthPath(key), &rec)
+}
+
+func (s *awsCLICacheStore) WriteOAuthToken(key string, rec oauthTokenRecord) error {
+	if err := validStoreKey(key); err != nil {
+		return err
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	return writeSecretFileAtomic(s.oauthPath(key), b)
+}
+
+func (s *awsCLICacheStore) DeleteOAuthToken(key string) error {
+	if err := validStoreKey(key); err != nil {
+		return err
+	}
+	return removeIfExists(s.oauthPath(key))
 }
 
 func validStoreKeys(keys ...string) error {
@@ -178,6 +215,10 @@ func (s *fileStore) Backend() backendName { return backendFile }
 
 func (s *fileStore) tokenPath(key string) string {
 	return filepath.Join(s.dir, "token-"+key+".age")
+}
+
+func (s *fileStore) oauthPath(key string) string {
+	return filepath.Join(s.dir, "oauth-"+key+".age")
 }
 
 func (s *fileStore) credPath(sessionKey, credKey string) string {
@@ -323,6 +364,28 @@ func (s *fileStore) DeleteRoleCreds(sessionKey, credKey string) error {
 	return removeIfExists(s.credPath(sessionKey, credKey))
 }
 
+func (s *fileStore) ReadOAuthToken(key string) (oauthTokenRecord, error) {
+	var rec oauthTokenRecord
+	if err := validStoreKey(key); err != nil {
+		return rec, err
+	}
+	return rec, s.read(s.oauthPath(key), &rec)
+}
+
+func (s *fileStore) WriteOAuthToken(key string, rec oauthTokenRecord) error {
+	if err := validStoreKey(key); err != nil {
+		return err
+	}
+	return s.write(s.oauthPath(key), rec)
+}
+
+func (s *fileStore) DeleteOAuthToken(key string) error {
+	if err := validStoreKey(key); err != nil {
+		return err
+	}
+	return removeIfExists(s.oauthPath(key))
+}
+
 // Deletion needs no passphrase: names alone say what an item is, which is
 // what lets `bmcp clear` recover from a lost passphrase.
 func (s *fileStore) DeleteSessionRoleCreds(sessionKey string) error {
@@ -334,7 +397,7 @@ func (s *fileStore) DeleteSessionRoleCreds(sessionKey string) error {
 
 func (s *fileStore) ClearAll([]string) error {
 	return s.removeMatching(func(name string) bool {
-		return strings.HasPrefix(name, "token-") || strings.HasPrefix(name, "role-")
+		return strings.HasPrefix(name, "token-") || strings.HasPrefix(name, "role-") || strings.HasPrefix(name, "oauth-")
 	})
 }
 
