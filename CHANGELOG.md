@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.15.0](https://github.com/sirob-tech/boris-mcp-cli/compare/v0.14.0...v0.15.0) (2026-11-29)
+
+
+### Features
+
+* OAuth sign-in for OAuth gateways, and an STS proof on SigV4 calls ([#104](https://github.com/sirob-tech/boris-mcp-cli/issues/104)) ([e0c425c](https://github.com/sirob-tech/boris-mcp-cli/commit/e0c425ce12c0ab3da2ce9b7315d0b8d1c10fbfcc))
+
+
+### Bug Fixes
+
+* **deps:** build with Go 1.27.4 for GO-2026-6859 (net/http) ([#102](https://github.com/sirob-tech/boris-mcp-cli/issues/102)) ([d03a048](https://github.com/sirob-tech/boris-mcp-cli/commit/d03a0481961c532730b6ca12874d153743ae6d3c))
+
 ## [0.14.0](https://github.com/sirob-tech/boris-mcp-cli/compare/v0.13.0...v0.14.0) (2026-11-02)
 
 
