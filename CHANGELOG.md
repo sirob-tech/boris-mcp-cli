@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.16.0](https://github.com/sirob-tech/boris-mcp-cli/compare/v0.15.0...v0.16.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* under --format json, a tool call's result is the payload itself, so .result.result.X becomes .result.X. A tool that returns an error document now exits 6 with upstream_tool_failure on stderr instead of exiting 0 with ok:true.
+
+### Bug Fixes
+
+* unwrap the server's result key so documented paths resolve ([#106](https://github.com/sirob-tech/boris-mcp-cli/issues/106)) ([7bddd2a](https://github.com/sirob-tech/boris-mcp-cli/commit/7bddd2ad30ea0364c4634ee6350b62fe0387cc22))
+
 ## [0.15.0](https://github.com/sirob-tech/boris-mcp-cli/compare/v0.14.0...v0.15.0) (2026-11-29)
 
 
