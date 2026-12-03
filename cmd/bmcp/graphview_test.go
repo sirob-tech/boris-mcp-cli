@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -62,28 +63,26 @@ func TestWithPictureRequestDoesNotMutateTheCallersInput(t *testing.T) {
 
 func TestTakePictureMovesTheMarkupToDisk(t *testing.T) {
 	home := t.TempDir()
-	payload := `{"result":{"status":"success","data":[{"id":"vpc-1"}],"_svg":"<svg>x</svg>"}}`
+	payload := `{"status":"success","data":[{"id":"vpc-1"}],"_svg":"<svg>x</svg>"}`
 
 	out := takePicture(home, []byte(payload))
 
 	if strings.Contains(string(out), "<svg") {
 		t.Fatalf("markup must not survive into the tool result: %s", out)
 	}
-	var envelope struct {
-		Result struct {
-			Status  string `json:"status"`
-			Picture string `json:"picture"`
-		} `json:"result"`
+	var result struct {
+		Status  string `json:"status"`
+		Picture string `json:"picture"`
 	}
-	if err := json.Unmarshal(out, &envelope); err != nil {
+	if err := json.Unmarshal(out, &result); err != nil {
 		t.Fatalf("rewritten payload is not valid JSON: %v", err)
 	}
-	if envelope.Result.Status != "success" {
-		t.Errorf("the finder's own answer must be preserved, got %q", envelope.Result.Status)
+	if result.Status != "success" {
+		t.Errorf("the finder's own answer must be preserved, got %q", result.Status)
 	}
 	want := filepath.Join(home, pictureName)
-	if envelope.Result.Picture != want {
-		t.Errorf("picture path = %q, want %q", envelope.Result.Picture, want)
+	if result.Picture != want {
+		t.Errorf("picture path = %q, want %q", result.Picture, want)
 	}
 	written, err := os.ReadFile(want)
 	if err != nil {
@@ -94,17 +93,28 @@ func TestTakePictureMovesTheMarkupToDisk(t *testing.T) {
 	}
 }
 
+func TestTakePictureReachesAResultBesideOtherKeys(t *testing.T) {
+	home := t.TempDir()
+	out := takePicture(home, []byte(`{"result":{"status":"success","_svg":"<svg>x</svg>"},"note":"kept"}`))
+	if strings.Contains(string(out), "<svg") {
+		t.Fatalf("markup must not survive into the tool result: %s", out)
+	}
+	want := `"picture":` + strconv.Quote(filepath.Join(home, pictureName))
+	if !strings.Contains(string(out), want) || !strings.Contains(string(out), `"note":"kept"`) {
+		t.Errorf("want the picture noted inside result and the sibling kept: %s", out)
+	}
+}
+
 func TestTakePictureLeavesEverythingElseAlone(t *testing.T) {
 	home := t.TempDir()
 	// Each of these must come back byte-for-byte: a decoration may never cost
 	// the caller the answer it asked for.
 	cases := map[string]string{
-		"no picture":        `{"result":{"status":"success","data":[]}}`,
-		"no result key":     `{"error":"TypeError: tool invocation failed"}`,
+		"no picture":        `{"status":"success","data":[]}`,
 		"not an object":     `[1,2,3]`,
 		"not json":          `# AWS Organization`,
-		"empty markup":      `{"result":{"_svg":""}}`,
-		"markup not string": `{"result":{"_svg":{"nested":true}}}`,
+		"empty markup":      `{"_svg":""}`,
+		"markup not string": `{"_svg":{"nested":true}}`,
 	}
 	for name, payload := range cases {
 		if got := string(takePicture(home, []byte(payload))); got != payload {
@@ -117,7 +127,7 @@ func TestTakePictureDropsTheMarkupEvenWhenItCannotBeWritten(t *testing.T) {
 	// The markup must go whether or not the file lands. Keeping the answer
 	// intact here would hand ~13 KB of it to a model, which is the one outcome
 	// the render field exists to prevent.
-	payload := `{"result":{"status":"ok","_svg":"<svg/>"}}`
+	payload := `{"status":"ok","_svg":"<svg/>"}`
 	got := string(takePicture("", []byte(payload)))
 
 	if strings.Contains(got, "<svg") || strings.Contains(got, renderField) {
@@ -126,16 +136,14 @@ func TestTakePictureDropsTheMarkupEvenWhenItCannotBeWritten(t *testing.T) {
 	if !strings.Contains(got, `"status":"ok"`) {
 		t.Errorf("the answer itself must survive: %s", got)
 	}
-	var envelope struct {
-		Result struct {
-			Picture string `json:"picture"`
-		} `json:"result"`
+	var result struct {
+		Picture string `json:"picture"`
 	}
-	if err := json.Unmarshal([]byte(got), &envelope); err != nil {
+	if err := json.Unmarshal([]byte(got), &result); err != nil {
 		t.Fatalf("rewritten payload is not valid JSON: %v", err)
 	}
-	if !strings.Contains(envelope.Result.Picture, "could not be written") {
-		t.Errorf("the caller must be told why there is no picture, got %q", envelope.Result.Picture)
+	if !strings.Contains(result.Picture, "could not be written") {
+		t.Errorf("the caller must be told why there is no picture, got %q", result.Picture)
 	}
 }
 

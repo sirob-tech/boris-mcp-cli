@@ -294,10 +294,17 @@ func (s *server) callTool(raw json.RawMessage) (any, *rpcError) {
 		// it is a markup path like any other.
 		return toolFailure(scrubMarkup(err.Error())), nil
 	}
-	result = unwrapMCPTextEnvelope(result)
+	if result, err = toolPayload(result); err != nil {
+		s.desk.publish(call, "")
+		return toolFailure(scrubMarkup(err.Error())), nil
+	}
 	// Stripped unconditionally, not only for the tools this build expects to
 	// render: the field is the gateway's to send, and the list here is a guess.
-	stripped, svg := stripPicture(result)
+	note := ""
+	if drawing {
+		note = "shown to the user"
+	}
+	stripped, svg := stripPicture(result, note)
 	if drawing {
 		s.desk.publish(call, fitWithinPanel(svg))
 	}
@@ -352,7 +359,9 @@ func (s *server) readResource(raw json.RawMessage) (any, *rpcError) {
 // byte-for-byte; one that has it is always rebuilt, and a nil payload means the
 // answer could not be made safe. Nothing returns the original once the field is
 // known to be there, which is what would put the markup in front of a model.
-func stripPicture(raw []byte) ([]byte, string) {
+// When markup was removed, a non-empty note is set at the top of an object
+// payload in its place.
+func stripPicture(raw []byte, note string) ([]byte, string) {
 	// The bare name, not the quoted key: an answer the gateway encoded twice
 	// spells it \"_svg\", so looking for the quoted form steps past it.
 	if !bytes.Contains(raw, []byte(renderField)) {
@@ -367,12 +376,8 @@ func stripPicture(raw []byte) ([]byte, string) {
 		return nil, ""
 	}
 	cleaned, svg := withoutRenderField(doc)
-	if svg != "" {
-		if object, ok := cleaned.(map[string]any); ok {
-			if inner, ok := object["result"].(map[string]any); ok {
-				inner[pictureField] = "shown to the user"
-			}
-		}
+	if object, ok := cleaned.(map[string]any); ok && svg != "" && note != "" {
+		object[pictureField] = note
 	}
 	rewritten, err := json.Marshal(cleaned)
 	if err != nil {
@@ -417,7 +422,7 @@ func withoutRenderField(node any) (any, string) {
 		if !strings.Contains(value, renderField) {
 			return value, ""
 		}
-		if cleaned, svg := stripPicture([]byte(value)); cleaned != nil {
+		if cleaned, svg := stripPicture([]byte(value), ""); cleaned != nil {
 			return string(cleaned), svg
 		}
 		return "(a graph picture was removed from this message)", ""
@@ -436,7 +441,7 @@ func scrubMarkup(text string) string {
 	if start < 0 {
 		return withheld
 	}
-	if cleaned, _ := stripPicture([]byte(text[start:])); cleaned != nil {
+	if cleaned, _ := stripPicture([]byte(text[start:]), ""); cleaned != nil {
 		return text[:start] + string(cleaned)
 	}
 	return text[:start] + withheld

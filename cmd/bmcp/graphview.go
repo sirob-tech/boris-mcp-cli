@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -57,28 +58,29 @@ func withPictureRequest(input map[string]any) map[string]any {
 	return out
 }
 
-// takePicture moves the markup out of an unwrapped tool result and onto disk,
-// substituting the path. The payload is the Lambda's `{"result": …}` envelope,
-// so the markup sits one level in.
+// takePicture moves the markup out of a tool's payload and onto disk,
+// substituting the path.
 //
 // Anything unexpected — a shape it cannot parse, no picture, an unwritable
 // directory — returns the payload byte-for-byte unchanged. A decoration must
 // never cost a caller the answer it asked for.
 func takePicture(home string, raw []byte) []byte {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return raw
-	}
-	inner, ok := envelope["result"]
-	if !ok {
-		return raw
-	}
 	var result map[string]json.RawMessage
-	if err := json.Unmarshal(inner, &result); err != nil {
+	if err := json.Unmarshal(raw, &result); err != nil {
 		return raw
 	}
 	blob, ok := result[renderField]
 	if !ok {
+		// A result key beside others is not the server's wrapper, so it was left
+		// in place, and its picture with it.
+		if inner, ok := result["result"]; ok {
+			if taken := takePicture(home, inner); !bytes.Equal(taken, inner) {
+				result["result"] = taken
+				if rewritten, err := json.Marshal(result); err == nil {
+					return rewritten
+				}
+			}
+		}
 		return raw
 	}
 	var svg string
@@ -95,13 +97,7 @@ func takePicture(home string, raw []byte) []byte {
 		return raw
 	}
 	result[pictureField] = note
-
-	rewrittenInner, err := json.Marshal(result)
-	if err != nil {
-		return raw
-	}
-	envelope["result"] = rewrittenInner
-	rewritten, err := json.Marshal(envelope)
+	rewritten, err := json.Marshal(result)
 	if err != nil {
 		return raw
 	}

@@ -617,6 +617,26 @@ func normalizeMCPResponse(contentType string, body []byte) []byte {
 	return last
 }
 
+// toolPayload peels the MCP text envelope, then the server's own wrapper:
+// {"result": <payload>}, or {"error": "<message>", ...} which the server does not
+// mark isError, so it becomes errUpstream here.
+func toolPayload(raw []byte) ([]byte, error) {
+	text := unwrapMCPTextEnvelope(raw)
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(text, &doc) != nil {
+		return text, nil
+	}
+	// A result field among other keys belongs to the payload, not the wrapper.
+	if inner, ok := doc["result"]; ok && len(doc) == 1 {
+		return inner, nil
+	}
+	var message string
+	if _, wrapped := doc["result"]; !wrapped && json.Unmarshal(doc["error"], &message) == nil && message != "" {
+		return nil, fmt.Errorf("%w: %s", errUpstream, text)
+	}
+	return text, nil
+}
+
 func unwrapMCPTextEnvelope(raw []byte) []byte {
 	var envelope struct {
 		Content []struct {

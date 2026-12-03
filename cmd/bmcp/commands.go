@@ -1110,6 +1110,9 @@ func (a *app) runCall(flags globalFlags, name string, payload string, readStdin 
 	}
 	fmt.Fprintf(a.prose(), "Calling %s...\n", displayToolName(t.Name))
 	result, err := a.callTool(context.Background(), cfg, t.Name, input)
+	if err == nil && !flags.raw {
+		result, err = toolPayload(result)
+	}
 	if err != nil {
 		code := exitSync
 		if isCredentialFailure(err) {
@@ -1119,9 +1122,6 @@ func (a *app) runCall(flags globalFlags, name string, payload string, readStdin 
 			code = exitUpstream
 		}
 		return a.fail(flags, code, errorName(err), err.Error())
-	}
-	if !flags.raw {
-		result = unwrapMCPTextEnvelope(result)
 	}
 	if askPicture {
 		result = takePicture(cfg.Home, result)
