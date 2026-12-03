@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -70,6 +71,16 @@ func takePicture(home string, raw []byte) []byte {
 	}
 	blob, ok := result[renderField]
 	if !ok {
+		// A result key beside others is not the server's wrapper, so it was left
+		// in place, and its picture with it.
+		if inner, ok := result["result"]; ok {
+			if taken := takePicture(home, inner); !bytes.Equal(taken, inner) {
+				result["result"] = taken
+				if rewritten, err := json.Marshal(result); err == nil {
+					return rewritten
+				}
+			}
+		}
 		return raw
 	}
 	var svg string

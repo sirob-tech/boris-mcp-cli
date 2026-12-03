@@ -281,6 +281,9 @@ func TestServeOffersNoPictureWithoutMCPApps(t *testing.T) {
 		t.Errorf("a picture was attached with no widget to receive it: %s", lines[2])
 	}
 	assertNoMarkup(t, "plain client", lines[2])
+	if strings.Contains(lines[2], "shown to the user") {
+		t.Errorf("a picture nobody saw was reported as shown: %s", lines[2])
+	}
 }
 
 func TestServeForwardsTheServerInstructions(t *testing.T) {

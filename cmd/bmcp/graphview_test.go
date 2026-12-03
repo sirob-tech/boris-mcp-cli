@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -89,6 +90,18 @@ func TestTakePictureMovesTheMarkupToDisk(t *testing.T) {
 	}
 	if string(written) != "<svg>x</svg>" {
 		t.Errorf("picture contents = %q", written)
+	}
+}
+
+func TestTakePictureReachesAResultBesideOtherKeys(t *testing.T) {
+	home := t.TempDir()
+	out := takePicture(home, []byte(`{"result":{"status":"success","_svg":"<svg>x</svg>"},"note":"kept"}`))
+	if strings.Contains(string(out), "<svg") {
+		t.Fatalf("markup must not survive into the tool result: %s", out)
+	}
+	want := `"picture":` + strconv.Quote(filepath.Join(home, pictureName))
+	if !strings.Contains(string(out), want) || !strings.Contains(string(out), `"note":"kept"`) {
+		t.Errorf("want the picture noted inside result and the sibling kept: %s", out)
 	}
 }
 
