@@ -1121,7 +1121,9 @@ func (a *app) runCall(flags globalFlags, name string, payload string, readStdin 
 		return a.fail(flags, code, errorName(err), err.Error())
 	}
 	if !flags.raw {
-		result = unwrapMCPTextEnvelope(result)
+		if result, err = toolPayload(result); err != nil {
+			return a.fail(flags, exitUpstream, errorName(err), err.Error())
+		}
 	}
 	if askPicture {
 		result = takePicture(cfg.Home, result)

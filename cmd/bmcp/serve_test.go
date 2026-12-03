@@ -497,7 +497,7 @@ func TestStripPictureAlwaysRemovesTheMarkupOnceItIsFound(t *testing.T) {
 		"two levels deep":   `{"result":{"a":{"b":{"status":"ok","_svg":"<svg/>"}}}}`,
 	}
 	for name, payload := range cases {
-		out, _ := stripPicture([]byte(payload))
+		out, _ := stripPicture([]byte(payload), "")
 		if out == nil {
 			t.Errorf("%s: the answer was withheld entirely", name)
 			continue
@@ -521,7 +521,7 @@ func TestStripPictureLeavesEverythingElseAlone(t *testing.T) {
 		"not json":      `# AWS Organization`,
 	}
 	for name, payload := range cases {
-		out, svg := stripPicture([]byte(payload))
+		out, svg := stripPicture([]byte(payload), "")
 		if string(out) != payload {
 			t.Errorf("%s: payload changed\n got %s\nwant %s", name, out, payload)
 		}
@@ -535,7 +535,7 @@ func TestStripPictureKeepsNumbersExact(t *testing.T) {
 	// Re-encoding through float64 would turn a long score into 0.68597102165222,
 	// and a large integer into 1e+06.
 	payload := `{"result":{"score":0.6859710216522217,"count":1000000,"_svg":"<svg/>"}}`
-	out, _ := stripPicture([]byte(payload))
+	out, _ := stripPicture([]byte(payload), "")
 	for _, want := range []string{"0.6859710216522217", "1000000"} {
 		if !bytes.Contains(out, []byte(want)) {
 			t.Errorf("number %s was reformatted: %s", want, out)
@@ -546,7 +546,7 @@ func TestStripPictureKeepsNumbersExact(t *testing.T) {
 func TestStripPictureWithholdsAnAnswerItCannotRebuild(t *testing.T) {
 	// Not valid JSON, but it carries the field: there is no way to hand this on
 	// without handing on the markup too.
-	out, _ := stripPicture([]byte(`{"result":{"_svg":"<svg/>" truncated`))
+	out, _ := stripPicture([]byte(`{"result":{"_svg":"<svg/>" truncated`), "")
 	if out != nil {
 		t.Errorf("an unparseable payload carrying markup must be withheld, got %s", out)
 	}
@@ -845,5 +845,32 @@ func TestWidgetCentresThePictureInTheFrame(t *testing.T) {
 	}
 	if strings.Contains(out, "maxHeight") || strings.Contains(out, "max-height") {
 		t.Error("a height cap would shrink the labels with the drawing")
+	}
+}
+
+func TestServeAnswersWithThePayloadNotTheServerWrapper(t *testing.T) {
+	doer := &callRecorder{fakeMCP: &fakeMCP{
+		tools:      finderCatalog(),
+		callResult: upstreamAnswer(map[string]any{"status": "success", "_svg": "<svg>the picture</svg>"}),
+	}}
+	replies, _ := serveFrames(t, doer, callFrame(1, finderTool, `{"query":"x"}`))
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(firstText(resultOf(t, replies[0]))), &payload); err != nil {
+		t.Fatalf("the answer is not JSON: %v", err)
+	}
+	if payload["status"] != "success" || payload[pictureField] != "shown to the user" {
+		t.Errorf("want the payload itself, with the picture noted at its top: %v", payload)
+	}
+}
+
+func TestServeReportsTheServersErrorAsAToolError(t *testing.T) {
+	doer := &callRecorder{fakeMCP: &fakeMCP{
+		tools:      finderCatalog(),
+		callResult: mcpEnvelope(`{"error":"ValueError: bad query (request_id=r-1)"}`, false),
+	}}
+	replies, _ := serveFrames(t, doer, callFrame(1, plainTool, "{}"))
+	result := resultOf(t, replies[0])
+	if result["isError"] != true || !strings.Contains(firstText(result), "ValueError: bad query") {
+		t.Errorf("the server's error must reach the client as a tool error: %v", result)
 	}
 }

@@ -6883,3 +6883,146 @@ func walkRetrySucceeds(t *testing.T, newApp func(stdout, stderr *bytes.Buffer) *
 		t.Fatalf("the walk did not end in a working call: %+v", answer)
 	}
 }
+
+func TestToolPayloadPeelsTheServerWrapper(t *testing.T) {
+	cases := map[string]struct {
+		text    string
+		want    string
+		wantErr bool
+	}{
+		"wrapped success": {
+			text: `{"result":{"status":"success","count":0,"has_more":false,"next":null}}`,
+			want: `{"status":"success","count":0,"has_more":false,"next":null}`,
+		},
+		"wrapped error": {
+			text:    `{"error":"ValueError: bad path (request_id=r-1)"}`,
+			wantErr: true,
+		},
+		"error with details": {
+			text:    `{"error":"tool invocation failed","error_code":"too_large"}`,
+			wantErr: true,
+		},
+		"graph picture": {
+			text: `{"result":{"status":"success","_svg":"<svg/>"}}`,
+			want: `{"status":"success","_svg":"<svg/>"}`,
+		},
+		"result among other keys": {
+			text: `{"result":{"a":1},"status":"success"}`,
+			want: `{"result":{"a":1},"status":"success"}`,
+		},
+		"error that is not a message": {
+			text: `{"error":{"code":1},"status":"success"}`,
+			want: `{"error":{"code":1},"status":"success"}`,
+		},
+		"bare object":   {text: `{"ok":true}`, want: `{"ok":true}`},
+		"not an object": {text: `[1,2,3]`, want: `[1,2,3]`},
+		"not json":      {text: `# AWS Organization`, want: `# AWS Organization`},
+	}
+	for name, tc := range cases {
+		raw, _ := json.Marshal(map[string]any{
+			"isError": false,
+			"content": []any{map[string]any{"type": "text", "text": tc.text}},
+		})
+		got, err := toolPayload(raw)
+		if tc.wantErr {
+			if !errors.Is(err, errUpstream) {
+				t.Errorf("%s: want an upstream failure, got %v (%s)", name, err, got)
+			} else if !strings.Contains(err.Error(), tc.text) {
+				t.Errorf("%s: the server's message was lost: %v", name, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: unexpected error %v", name, err)
+			continue
+		}
+		if string(got) != tc.want {
+			t.Errorf("%s:\n got %s\nwant %s", name, got, tc.want)
+		}
+	}
+}
+
+// runJSONCall makes one --format json call against a server answering text.
+func runJSONCall(t *testing.T, name, text string) (int, string, string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BMCP_RENDER", "")
+	setupInstallCatalog(t, home, []tool{{Name: "tools___" + name, Description: "Call."}})
+	envelope, _ := json.Marshal(map[string]any{
+		"isError": false,
+		"content": []any{map[string]any{"type": "text", "text": text}},
+	})
+	var stdout, stderr bytes.Buffer
+	a := &app{
+		stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, now: time.Now,
+		httpClient: &fakeMCP{callResult: envelope}, credentials: staticCreds(),
+	}
+	code := a.run([]string{"--format", "json", "call", name, "{}"})
+	return code, stdout.String(), stderr.String()
+}
+
+func TestJSONCallResultIsThePayloadItself(t *testing.T) {
+	code, stdout, stderr := runJSONCall(t, "call_example_api",
+		`{"result":{"status":"success","data":{"response":{"id":7}},"count":1,"has_more":false,"next":null}}`)
+	if code != 0 {
+		t.Fatalf("exit code %d, stderr: %s", code, stderr)
+	}
+	var doc struct {
+		Result struct {
+			Data    struct{ Response map[string]any } `json:"data"`
+			Count   *int                              `json:"count"`
+			HasMore *bool                             `json:"has_more"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if doc.Result.Count == nil || *doc.Result.Count != 1 || doc.Result.HasMore == nil || doc.Result.Data.Response["id"] != float64(7) {
+		t.Fatalf(".result.count, .result.has_more and .result.data.response must resolve:\n%s", stdout)
+	}
+}
+
+func TestJSONCallReportsTheServersErrorAsAFailure(t *testing.T) {
+	code, stdout, stderr := runJSONCall(t, "call_example_api", `{"error":"ValueError: bad path (request_id=r-1)"}`)
+	if code != exitUpstream {
+		t.Fatalf("exit code %d, want %d; stdout: %s", code, exitUpstream, stdout)
+	}
+	if stdout != "" {
+		t.Errorf("a failure must leave stdout empty, got %s", stdout)
+	}
+	var doc struct {
+		OK      bool   `json:"ok"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(stderr), &doc); err != nil {
+		t.Fatalf("stderr is not one failure document: %v\n%s", err, stderr)
+	}
+	if doc.OK || doc.Error != "upstream_tool_failure" || !strings.Contains(doc.Message, "ValueError: bad path") {
+		t.Errorf("unexpected failure document: %s", stderr)
+	}
+}
+
+func TestJSONCallMovesThePictureOutOfAWrappedFinderAnswer(t *testing.T) {
+	code, stdout, stderr := runJSONCall(t, "search_infrastructure_by_description",
+		`{"result":{"status":"success","_svg":"<svg>x</svg>"}}`)
+	if code != 0 {
+		t.Fatalf("exit code %d, stderr: %s", code, stderr)
+	}
+	if strings.Contains(stdout, "<svg") || strings.Contains(stdout, renderField) {
+		t.Fatalf("markup reached stdout: %s", stdout)
+	}
+	var doc struct {
+		Result struct {
+			Status  string `json:"status"`
+			Picture string `json:"picture"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if doc.Result.Status != "success" || !strings.HasSuffix(doc.Result.Picture, pictureName) {
+		t.Errorf("want the answer with a picture path, got %s", stdout)
+	}
+}

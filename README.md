@@ -689,9 +689,10 @@ bmcp clear
 bmcp update
 ```
 
-Successful tool calls unwrap MCP text envelopes internally and print the useful
-payload directly. Use `--pretty` to format JSON payloads and `--raw` to inspect
-the original MCP envelope.
+Tool calls unwrap the MCP text envelope and the server's own `{"result": …}`
+wrapper, and print the payload directly. A tool that answers `{"error": …}`
+instead fails with `upstream_tool_failure` and exit code 6. Use `--pretty` to
+format JSON payloads and `--raw` to inspect the original MCP envelope.
 
 ### Machine output
 
