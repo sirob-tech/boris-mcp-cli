@@ -359,7 +359,8 @@ func (s *server) readResource(raw json.RawMessage) (any, *rpcError) {
 // byte-for-byte; one that has it is always rebuilt, and a nil payload means the
 // answer could not be made safe. Nothing returns the original once the field is
 // known to be there, which is what would put the markup in front of a model.
-// A non-empty note replaces the markup at the top of an object payload.
+// When markup was removed, a non-empty note is set at the top of an object
+// payload in its place.
 func stripPicture(raw []byte, note string) ([]byte, string) {
 	// The bare name, not the quoted key: an answer the gateway encoded twice
 	// spells it \"_svg\", so looking for the quoted form steps past it.

@@ -489,12 +489,11 @@ func TestServeDoesNotPromptOnAnUnconfiguredHome(t *testing.T) {
 
 func TestStripPictureAlwaysRemovesTheMarkupOnceItIsFound(t *testing.T) {
 	cases := map[string]string{
-		"a string":          `{"result":{"status":"ok","_svg":"<svg/>"}}`,
-		"not a string":      `{"result":{"status":"ok","_svg":{"nested":true}}}`,
-		"empty":             `{"result":{"status":"ok","_svg":""}}`,
-		"no result wrapper": `{"status":"ok","_svg":"<svg/>"}`,
-		"inside an array":   `{"result":{"data":[{"status":"ok","_svg":"<svg/>"}]}}`,
-		"two levels deep":   `{"result":{"a":{"b":{"status":"ok","_svg":"<svg/>"}}}}`,
+		"a string":        `{"status":"ok","_svg":"<svg/>"}`,
+		"not a string":    `{"status":"ok","_svg":{"nested":true}}`,
+		"empty":           `{"status":"ok","_svg":""}`,
+		"inside an array": `{"data":[{"status":"ok","_svg":"<svg/>"}]}`,
+		"two levels deep": `{"a":{"b":{"status":"ok","_svg":"<svg/>"}}}`,
 	}
 	for name, payload := range cases {
 		out, _ := stripPicture([]byte(payload), "")
@@ -515,8 +514,8 @@ func TestStripPictureLeavesEverythingElseAlone(t *testing.T) {
 	// Each must come back byte-for-byte: a decoration may never cost the caller
 	// the answer it asked for.
 	cases := map[string]string{
-		"no picture":    `{"result":{"status":"success","data":[]}}`,
-		"no result key": `{"error":"TypeError: tool invocation failed"}`,
+		"no picture":    `{"status":"success","data":[]}`,
+		"error message": `{"error":"TypeError: tool invocation failed"}`,
 		"not an object": `[1,2,3]`,
 		"not json":      `# AWS Organization`,
 	}
@@ -534,7 +533,7 @@ func TestStripPictureLeavesEverythingElseAlone(t *testing.T) {
 func TestStripPictureKeepsNumbersExact(t *testing.T) {
 	// Re-encoding through float64 would turn a long score into 0.68597102165222,
 	// and a large integer into 1e+06.
-	payload := `{"result":{"score":0.6859710216522217,"count":1000000,"_svg":"<svg/>"}}`
+	payload := `{"score":0.6859710216522217,"count":1000000,"_svg":"<svg/>"}`
 	out, _ := stripPicture([]byte(payload), "")
 	for _, want := range []string{"0.6859710216522217", "1000000"} {
 		if !bytes.Contains(out, []byte(want)) {

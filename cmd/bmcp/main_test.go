@@ -6902,9 +6902,14 @@ func TestToolPayloadPeelsTheServerWrapper(t *testing.T) {
 			text:    `{"error":"tool invocation failed","error_code":"too_large"}`,
 			wantErr: true,
 		},
-		"graph picture": {
-			text: `{"result":{"status":"success","_svg":"<svg/>"}}`,
-			want: `{"status":"success","_svg":"<svg/>"}`,
+		"null error":    {text: `{"error":null,"data":[1]}`, want: `{"error":null,"data":[1]}`},
+		"empty error":   {text: `{"error":""}`, want: `{"error":""}`},
+		"null result":   {text: `{"result":null}`, want: `null`},
+		"array result":  {text: `{"result":[1,2]}`, want: `[1,2]`},
+		"string result": {text: `{"result":"text"}`, want: `"text"`},
+		"error beside a result": {
+			text: `{"result":{"a":1},"error":"partial"}`,
+			want: `{"result":{"a":1},"error":"partial"}`,
 		},
 		"result among other keys": {
 			text: `{"result":{"a":1},"status":"success"}`,
