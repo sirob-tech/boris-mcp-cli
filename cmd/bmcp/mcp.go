@@ -28,6 +28,8 @@ type mcpClient struct {
 	creds      aws.Credentials
 	// bearer is the OAuth access token; set, it replaces SigV4 entirely.
 	bearer string
+	// login is the command a rejected bearer token's hint names.
+	login string
 	// gatewayID and gatewayRegion feed the STS proof; empty sends none.
 	gatewayID     string
 	gatewayRegion string
@@ -189,6 +191,9 @@ type httpStatusError struct {
 	body   string
 	// bearer marks a request that carried an OAuth access token, not SigV4.
 	bearer bool
+	// login is the sign-in command for a rejected bearer token, carrying the
+	// --url and --auth that chose the gateway; empty means plain `bmcp login`.
+	login string
 }
 
 // The 401 hint rides on Error() rather than on doctor's row, so every path that
@@ -205,7 +210,11 @@ func (e *httpStatusError) Error() string {
 	msg := fmt.Sprintf("remote MCP HTTP %d: %s", e.status, e.body)
 	switch {
 	case e.rejectedCredentials() && e.bearer:
-		msg += " (the BORIS gateway rejected the OAuth access token; if the sign-in was revoked, run: bmcp login)"
+		login := e.login
+		if login == "" {
+			login = "bmcp login"
+		}
+		msg += " (the BORIS gateway rejected the OAuth access token; if the sign-in was revoked, run: " + login + ")"
 	case e.rejectedCredentials():
 		msg += " (the BORIS gateway rejected the signed request, so the credentials it was signed with are not valid for it)"
 	}
@@ -352,7 +361,9 @@ func (a *app) newMCPClient(ctx context.Context, cfg effectiveConfig, timeout tim
 		if err != nil {
 			return nil, err
 		}
-		return &mcpClient{httpClient: doer, url: cfg.URL, bearer: token, verbose: cfg.NonInteractive, stderr: a.stderr}, nil
+		name, source, _ := cfg.backend()
+		login := oauthLoginCommand(cfg, resolvedBackend{Name: name, FromFlag: source == backendSourceFlag})
+		return &mcpClient{httpClient: doer, url: cfg.URL, bearer: token, login: login, verbose: cfg.NonInteractive, stderr: a.stderr}, nil
 	}
 	// Retrieved once: every request this client sends, and the STS proof each
 	// carries, is signed from this one snapshot, so their access keys match.
@@ -538,7 +549,7 @@ func (c *mcpClient) rpc(ctx context.Context, rpcReq jsonRPCRequest, expectRespon
 			// that the two are not the same event.
 			body = strings.TrimSpace(body + " (body could not be read in full: " + readErr.Error() + ")")
 		}
-		return nil, &httpStatusError{status: resp.StatusCode, body: body, bearer: c.bearer != ""}
+		return nil, &httpStatusError{status: resp.StatusCode, body: body, bearer: c.bearer != "", login: c.login}
 	}
 	if readErr != nil {
 		return nil, readErr

@@ -124,21 +124,14 @@ func (e *storeLockedError) Error() string {
 
 func (e *storeLockedError) Unwrap() error { return e.Err }
 
-// Remedy is the one command a locked store's message names. A typed file
-// passphrase does not carry into the next process, so that backend names the
-// variable instead of a login.
-func (e *storeLockedError) Remedy(profile string, backend resolvedBackend) string {
+// Remedy is the one command a locked store's message names: login, spelled by
+// ssoLoginCommand or oauthLoginCommand. A typed file passphrase does not carry
+// into the next process, so that backend names the variable instead.
+func (e *storeLockedError) Remedy(login string) string {
 	if e.Backend == backendFile {
 		return "set BMCP_FILE_PASSPHRASE in the environment of the process that runs bmcp"
 	}
-	cmd := "bmcp"
-	if profile != "" {
-		cmd += " --profile " + profile
-	}
-	if backend.FromFlag {
-		cmd += " --backend " + string(backend.Name)
-	}
-	return "credential store needs approval: run " + cmd + " login"
+	return "credential store needs approval: run " + login
 }
 
 const (

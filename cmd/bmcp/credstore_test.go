@@ -254,7 +254,7 @@ func TestFileStoreNeedsAPassphraseWithoutUI(t *testing.T) {
 	if prompted {
 		t.Fatal("prompted although UI was not allowed")
 	}
-	if !strings.Contains(err.Error(), "BMCP_FILE_PASSPHRASE") || !strings.Contains(locked.Remedy("p", resolvedBackend{}), "BMCP_FILE_PASSPHRASE") {
+	if !strings.Contains(err.Error(), "BMCP_FILE_PASSPHRASE") || !strings.Contains(locked.Remedy("bmcp --profile p login"), "BMCP_FILE_PASSPHRASE") {
 		t.Fatalf("error and remedy must name BMCP_FILE_PASSPHRASE: %v", err)
 	}
 	// A missing item is still "not found": the passphrase is only needed to decrypt.
@@ -390,10 +390,11 @@ func TestTokenAndRoleCredValidity(t *testing.T) {
 
 func TestStoreLockedRemedyNamesTheBackendOnlyWhenFlagged(t *testing.T) {
 	e := &storeLockedError{Backend: backendKeychain, Reason: "r"}
-	if got := e.Remedy("dev", resolvedBackend{Name: backendKeychain, Source: backendSourceEnv}); got != "credential store needs approval: run bmcp --profile dev login" {
+	cfg := effectiveConfig{Auth: authSigV4, AuthSource: "default"}
+	if got := e.Remedy(ssoLoginCommand(cfg, "dev", resolvedBackend{Name: backendKeychain, Source: backendSourceEnv})); got != "credential store needs approval: run bmcp --profile dev login" {
 		t.Fatalf("got %q", got)
 	}
-	if got := e.Remedy("dev", resolvedBackend{Name: backendKeychain, Source: backendSourceFlag, FromFlag: true}); got != "credential store needs approval: run bmcp --profile dev --backend keychain login" {
+	if got := e.Remedy(ssoLoginCommand(cfg, "dev", resolvedBackend{Name: backendKeychain, Source: backendSourceFlag, FromFlag: true})); got != "credential store needs approval: run bmcp --profile dev --backend keychain login" {
 		t.Fatalf("got %q", got)
 	}
 }

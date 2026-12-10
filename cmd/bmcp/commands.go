@@ -632,7 +632,7 @@ func (a *app) cmdLogin(flags globalFlags, args []string) int {
 	}
 	if profile == "" || !profileUsesSSO(ctx, profile) {
 		return a.fail(flags, exitAuth, "not_sso_profile", fmt.Sprintf(
-			"bmcp login refreshes an AWS SSO session, and this invocation resolves credentials from %s, which is not one.\nName an SSO profile for the login: bmcp --profile <name> login", a.describeCredentialSource(cfg)))
+			"bmcp login refreshes an AWS SSO session, and this invocation resolves credentials from %s, which is not one.\nName an SSO profile for the login: %s", a.describeCredentialSource(cfg), ssoLoginCommand(cfg, "<name>", resolvedBackend{})))
 	}
 	// Idempotent: a valid stored token, or one a refresh renews, opens nothing,
 	// so an agent told to run bmcp login does not get a browser on every failure
@@ -752,15 +752,19 @@ func (a *app) cmdClear(flags globalFlags, args []string) int {
 		}
 		if profile == "" || !profileUsesSSO(ctx, profile) {
 			return a.fail(flags, exitValidation, "not_sso_profile", fmt.Sprintf(
-				"bmcp clear removes a stored AWS SSO session, and this invocation resolves credentials from %s, which is not one.\nName an SSO profile: bmcp --profile <name> clear, or clear every session: bmcp clear --all", a.describeCredentialSource(cfg)))
+				"bmcp clear removes a stored AWS SSO session, and this invocation resolves credentials from %s, which is not one.\nName an SSO profile: bmcp %s--profile <name> clear, or clear every session: bmcp clear --all", a.describeCredentialSource(cfg), authFlag(cfg)))
 		}
 		out, err = a.ssoClear(ctx, cfg, profile, allowUI)
 	}
 	if err != nil {
 		var locked *storeLockedError
 		if errors.As(err, &locked) {
+			login := ssoLoginCommand(cfg, profile, out.Backend)
+			if oauthMode {
+				login = oauthLoginCommand(cfg, out.Backend)
+			}
 			return a.fail(flags, exitAuth, errNameStoreLocked, fmt.Sprintf("bmcp clear could not open the credential store. %s (%s store: %s)",
-				locked.Remedy(profile, out.Backend), locked.Backend, locked.Reason))
+				locked.Remedy(login), locked.Backend, locked.Reason))
 		}
 		return a.fail(flags, exitGeneric, "clear_failed", fmt.Sprintf("bmcp clear failed on the %s credential store: %v", out.Backend.Name, err))
 	}
@@ -803,7 +807,8 @@ func (a *app) cmdClear(flags globalFlags, args []string) int {
 }
 
 // loginInvocation renders the command that would run this login, carrying
-// --profile when one was named for the invocation.
+// --url, --auth and --profile when they were named for the invocation: the
+// first two decide whether login refreshes an OAuth sign-in or an SSO session.
 //
 // A bare `bmcp login` in a refusal aimed at a caller who passed --profile prod
 // would send them to log into whatever config.toml names instead — the same
@@ -821,10 +826,26 @@ func loginInvocation(flags globalFlags) string {
 	if profile == "" {
 		profile = strings.TrimSpace(os.Getenv("BMCP_PROFILE"))
 	}
-	if profile != "" {
-		return "bmcp --profile " + profile + " login"
+	cmd := "bmcp"
+	if flags.url != "" {
+		cmd += " --url " + flags.url
 	}
-	return "bmcp login"
+	if flags.auth != "" {
+		cmd += " --auth " + flags.auth
+	}
+	if profile != "" {
+		cmd += " --profile " + profile
+	}
+	return cmd + " login"
+}
+
+// authFlag is the --auth a remedy repeats, with its trailing space, when the
+// flag chose the mode; otherwise the remedy resolves the mode the same way.
+func authFlag(cfg effectiveConfig) string {
+	if cfg.AuthSource != "--auth" {
+		return ""
+	}
+	return "--auth " + cfg.Auth + " "
 }
 
 // report is false when init calls this, because the contract allows a machine

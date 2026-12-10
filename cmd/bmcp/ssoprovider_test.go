@@ -1254,3 +1254,43 @@ func TestExplicitLoginReportsAFailedRefreshOfAStillValidToken(t *testing.T) {
 		t.Fatal("a still-valid token opened a browser")
 	}
 }
+
+func TestSSOLoginCommandRepeatsAFlaggedAuthMode(t *testing.T) {
+	flagged := resolvedBackend{Name: backendKeychain, FromFlag: true}
+	for _, tc := range []struct {
+		name    string
+		cfg     effectiveConfig
+		profile string
+		backend resolvedBackend
+		want    string
+	}{
+		{"default mode", effectiveConfig{Auth: authSigV4, AuthSource: "default"}, "example-profile", resolvedBackend{}, "bmcp --profile example-profile login"},
+		{"mode from config", effectiveConfig{Auth: authSigV4, AuthSource: "auth in config.toml"}, "example-profile", resolvedBackend{}, "bmcp --profile example-profile login"},
+		{"mode from --auth", effectiveConfig{Auth: authSigV4, AuthSource: "--auth"}, "example-profile", resolvedBackend{}, "bmcp --auth sigv4 --profile example-profile login"},
+		{"--auth and --backend", effectiveConfig{Auth: authSigV4, AuthSource: "--auth"}, "example-profile", flagged, "bmcp --auth sigv4 --profile example-profile --backend keychain login"},
+		{"no profile", effectiveConfig{Auth: authSigV4, AuthSource: "--auth"}, "", resolvedBackend{}, "bmcp --auth sigv4 login"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ssoLoginCommand(tc.cfg, tc.profile, tc.backend); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoginInvocationRepeatsURLAndAuthFlags(t *testing.T) {
+	t.Setenv("BMCP_PROFILE", "")
+	for _, tc := range []struct {
+		flags globalFlags
+		want  string
+	}{
+		{globalFlags{}, "bmcp login"},
+		{globalFlags{profile: "example-profile"}, "bmcp --profile example-profile login"},
+		{globalFlags{auth: authSigV4, profile: "example-profile"}, "bmcp --auth sigv4 --profile example-profile login"},
+		{globalFlags{url: "https://gateway.example/mcp", auth: authOAuth}, "bmcp --url https://gateway.example/mcp --auth oauth login"},
+	} {
+		if got := loginInvocation(tc.flags); got != tc.want {
+			t.Fatalf("loginInvocation(%+v) = %q, want %q", tc.flags, got, tc.want)
+		}
+	}
+}

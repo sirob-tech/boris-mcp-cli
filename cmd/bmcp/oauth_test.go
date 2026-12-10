@@ -814,3 +814,24 @@ func TestAuthFlagValidatesAndOverridesConfig(t *testing.T) {
 		t.Fatalf("a config without auth must stay SigV4, got %q", cfg.Auth)
 	}
 }
+
+func TestOAuthRemediesRepeatTheFlagsThatChoseTheGateway(t *testing.T) {
+	flagged := effectiveConfig{URL: "https://gateway.example/mcp", URLFromFlag: true, Auth: authOAuth, AuthSource: "--auth"}
+	configured := effectiveConfig{URL: "https://gateway.example/mcp", Auth: authOAuth, AuthSource: "auth in config.toml"}
+
+	locked := &storeLockedError{Backend: backendKeychain, Reason: "r"}
+	if got := storeAuthError(flagged, locked, resolvedBackend{}).Error(); !strings.Contains(got, "run bmcp --url https://gateway.example/mcp --auth oauth login") {
+		t.Fatalf("store_locked remedy dropped the flags: %q", got)
+	}
+	if got := storeAuthError(configured, locked, resolvedBackend{}).Error(); !strings.Contains(got, "run bmcp login (") {
+		t.Fatalf("store_locked remedy for a configured gateway: %q", got)
+	}
+
+	rejected := &httpStatusError{status: 401, bearer: true, login: oauthLoginCommand(flagged, resolvedBackend{})}
+	if got := rejected.Error(); !strings.Contains(got, "run: bmcp --url https://gateway.example/mcp --auth oauth login)") {
+		t.Fatalf("401 hint dropped the flags: %q", got)
+	}
+	if got := (&httpStatusError{status: 401, bearer: true}).Error(); !strings.Contains(got, "run: bmcp login)") {
+		t.Fatalf("401 hint for a configured gateway: %q", got)
+	}
+}
