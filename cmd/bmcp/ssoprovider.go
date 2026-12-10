@@ -679,10 +679,17 @@ func (a *app) openURLFunc() func(string) error {
 	return openBrowser
 }
 
-// ssoLoginCommand is the remedy a message hands back: the profile always, and
-// --backend when the flag chose the store, or the retry would use another one.
-func ssoLoginCommand(profile string, backend resolvedBackend) string {
-	cmd := "bmcp --profile " + profile
+// ssoLoginCommand is the remedy a message hands back: the profile whenever
+// there is one, and --auth and --backend when a flag chose them. Without --auth,
+// a SigV4 call that overrode `auth = "oauth"` would be sent to an OAuth login.
+func ssoLoginCommand(cfg effectiveConfig, profile string, backend resolvedBackend) string {
+	cmd := "bmcp"
+	if cfg.AuthSource == "--auth" {
+		cmd += " --auth " + cfg.Auth
+	}
+	if profile != "" {
+		cmd += " --profile " + profile
+	}
 	if backend.FromFlag {
 		cmd += " --backend " + string(backend.Name)
 	}

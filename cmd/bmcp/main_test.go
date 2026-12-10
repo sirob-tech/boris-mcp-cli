@@ -6728,6 +6728,61 @@ func TestExpiredSSORecoveryLoopIsWalkable(t *testing.T) {
 	walkRetrySucceeds(t, newApp)
 }
 
+// The walk for a SigV4 call that overrides `auth = "oauth"` in config.toml.
+// The remedy has to repeat --auth sigv4: a bare `bmcp --profile X login` reads
+// the config, refreshes the OAuth sign-in, and leaves the SSO session expired.
+func TestExpiredSSORemedyKeepsTheAuthOverride(t *testing.T) {
+	f, newApp := recoveryWalkEnv(t)
+	cfgPath := filepath.Join(os.Getenv("BMCP_HOME"), "config.toml")
+	fileCfg, err := readConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileCfg.Auth = authOAuth
+	if err := writeConfig(cfgPath, fileCfg); err != nil {
+		t.Fatal(err)
+	}
+	call := []string{"--format", "json", "--auth", "sigv4", "--profile", "sso-only", "tools___search_aws"}
+	const remedy = "run: bmcp --auth sigv4 --profile sso-only login"
+
+	var stdout, stderr bytes.Buffer
+	if code := newApp(&stdout, &stderr).run(call); code != exitAuth {
+		t.Fatalf("tool call exit %d, want %d; stderr:\n%s", code, exitAuth, stderr.String())
+	}
+	var failure walkFailure
+	if err := json.Unmarshal(stderr.Bytes(), &failure); err != nil {
+		t.Fatalf("stderr is not one JSON document (%v):\n%s", err, stderr.String())
+	}
+	if failure.Error != "auth_failure" || !strings.Contains(failure.Message, remedy) {
+		t.Fatalf("failure %+v should name %q", failure, remedy)
+	}
+
+	// The machine-format refusal hands back the same spelling.
+	stdout.Reset()
+	stderr.Reset()
+	if code := newApp(&stdout, &stderr).run([]string{"--format", "json", "--auth", "sigv4", "--profile", "sso-only", "login"}); code != exitAuth {
+		t.Fatalf("machine-format login exit %d; stderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "Run it in a human format: bmcp --auth sigv4 --profile sso-only login") {
+		t.Fatalf("the refusal dropped --auth: %s", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := newApp(&stdout, &stderr).run([]string{"--auth", "sigv4", "--profile", "sso-only", "login"}); code != 0 {
+		t.Fatalf("login exit %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if !loginStarted(f) {
+		t.Fatal("the remedy did not start an SSO login")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := newApp(&stdout, &stderr).run(call); code != 0 {
+		t.Fatalf("the retry exit %d, want 0; stderr:\n%s", code, stderr.String())
+	}
+}
+
 // The same walk for a credential store that needs approval: the call names
 // store_locked and `bmcp --profile X login`, the login may show the store's
 // dialog and approves it, and the retry reads the store without UI.

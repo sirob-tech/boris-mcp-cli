@@ -405,8 +405,10 @@ bmcp login                       # or: bmcp --profile <name> login
 ```
 
 Run it exactly as the message spells it. It carries `--profile` whenever a
-profile is in play, and dropping it logs into a different profile than the one
-that failed.
+profile is in play, and `--auth` when the failing call chose its auth mode with
+that flag. Dropping `--profile` logs into a different profile than the one that
+failed; dropping `--auth sigv4` from a call that overrode `auth = "oauth"` in
+`config.toml` refreshes the OAuth sign-in instead of the SSO session.
 
 `bmcp` runs the IAM Identity Center login itself, following `source_profile`
 to the leaf, which is where the SSO configuration lives; the AWS CLI is not

@@ -496,7 +496,7 @@ func (a *app) ssoFailure(cfg effectiveConfig, profile string, backend resolvedBa
 	)
 	switch {
 	case errors.As(err, &locked):
-		return authError{&remediedError{msg: fmt.Sprintf("%s (%s store: %s)", locked.Remedy(profile, backend), locked.Backend, locked.Reason), err: err}}
+		return authError{&remediedError{msg: fmt.Sprintf("%s (%s store: %s)", locked.Remedy(ssoLoginCommand(cfg, profile, backend)), locked.Backend, locked.Reason), err: err}}
 	case errors.As(err, &busy):
 		return authError{err}
 	case errors.As(err, &failed):
@@ -504,7 +504,7 @@ func (a *app) ssoFailure(cfg effectiveConfig, profile string, backend resolvedBa
 		// by an operator who just watched the login fail.
 		return authError{fmt.Errorf("%w (using %s)", err, a.describeCredentialSource(cfg))}
 	}
-	return authError{fmt.Errorf("%w. If the AWS SSO session for %s has expired, run: %s", a.authFailure(cfg, err), profile, ssoLoginCommand(profile, backend))}
+	return authError{fmt.Errorf("%w. If the AWS SSO session for %s has expired, run: %s", a.authFailure(cfg, err), profile, ssoLoginCommand(cfg, profile, backend))}
 }
 
 // retrieveCredentials resolves credentials with a credential_process helper's

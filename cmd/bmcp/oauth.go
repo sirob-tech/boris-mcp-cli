@@ -644,7 +644,7 @@ func (a *app) oauthAccessToken(ctx context.Context, cfg effectiveConfig) (string
 	}
 	store, backend, err := a.openSSOStore(ctx, cfg, a.oauthAllowUI(cfg))
 	if err != nil {
-		return "", storeAuthError(fmt.Errorf("credential store: %w", err), backend)
+		return "", storeAuthError(cfg, fmt.Errorf("credential store: %w", err), backend)
 	}
 	loginNeeded := func(reason string) error {
 		return authError{fmt.Errorf("%s; sign in again, run: %s", reason, oauthLoginCommand(cfg, backend))}
@@ -655,7 +655,7 @@ func (a *app) oauthAccessToken(ctx context.Context, cfg effectiveConfig) (string
 	case errors.Is(err, errStoreItemNotFound):
 		return "", loginNeeded(fmt.Sprintf("there is no OAuth sign-in for %s in the %s credential store", sanitizeURL(cfg.URL), backend.Name))
 	case err != nil:
-		return "", storeAuthError(err, backend)
+		return "", storeAuthError(cfg, err, backend)
 	}
 	now := a.now()
 	if oauthUsable(rec, now, oauthAccessMargin) {
@@ -679,10 +679,10 @@ func (a *app) oauthAccessToken(ctx context.Context, cfg effectiveConfig) (string
 
 // storeAuthError is a credential store failure as an auth error; a locked
 // store carries the command that unlocks it.
-func storeAuthError(err error, backend resolvedBackend) error {
+func storeAuthError(cfg effectiveConfig, err error, backend resolvedBackend) error {
 	var locked *storeLockedError
 	if errors.As(err, &locked) {
-		return authError{&remediedError{msg: fmt.Sprintf("%s (%s store: %s)", locked.Remedy("", backend), locked.Backend, locked.Reason), err: err}}
+		return authError{&remediedError{msg: fmt.Sprintf("%s (%s store: %s)", locked.Remedy(oauthLoginCommand(cfg, backend)), locked.Backend, locked.Reason), err: err}}
 	}
 	return authError{err}
 }
