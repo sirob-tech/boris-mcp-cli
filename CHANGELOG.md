@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.1](https://github.com/sirob-tech/boris-mcp-cli/compare/v0.16.0...v0.16.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* keep --auth in the login hint so SigV4 calls refresh their SSO session ([#110](https://github.com/sirob-tech/boris-mcp-cli/issues/110)) ([78a79db](https://github.com/sirob-tech/boris-mcp-cli/commit/78a79db0d78688e9f3c45f15210b08f04d046992)), closes [#109](https://github.com/sirob-tech/boris-mcp-cli/issues/109)
+
 ## [0.16.0](https://github.com/sirob-tech/boris-mcp-cli/compare/v0.15.0...v0.16.0) (2026-12-03)
 
 
